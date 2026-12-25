@@ -2,7 +2,7 @@ import {it as effectIt} from '@effect/vitest';
 import {Array as EffectArray, Effect, FileSystem, Option, Path, String as EffectString} from 'effect';
 import {describe, expect, vi} from 'vitest';
 import {planContextBrief} from '@threadnote/context/planner';
-import {formatMemoryDocument} from '@threadnote/memory/document';
+import {formatMemoryDocument, type MemoryMetadata} from '@threadnote/memory/document';
 import {memoryIdentityAlias} from '@threadnote/memory/identity-alias';
 import {hasLocalMemoryNotes} from '@threadnote/memory/local-path';
 import {makeReadDeadline} from '@threadnote/platform/read_deadline';
@@ -146,7 +146,14 @@ describe('Context Brief memory order', () => {
         ['git', '-C', callerCwd, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'x', '--allow-empty'],
       ])
         expect(Bun.spawnSync(command).exitCode).toBe(0);
-      const handoff = (project: string, topic: string, sourceBranch: string, day: number, body: string) =>
+      const handoff = (
+        project: string,
+        topic: string,
+        sourceBranch: string,
+        day: number,
+        body: string,
+        more: Partial<MemoryMetadata> = {},
+      ) =>
         Effect.gen(function* () {
           const directory = path.join(config.agentContextHome, 'data/local/user/me/memories/handoffs/active', project);
           yield* fs.makeDirectory(directory, {recursive: true});
@@ -162,6 +169,7 @@ describe('Context Brief memory order', () => {
                 status: 'active',
                 timestamp: `2026-12-0${day}T00:00:00.000Z`,
                 topic,
+                ...more,
               },
               body,
             ),
@@ -177,7 +185,17 @@ describe('Context Brief memory order', () => {
         5,
         `task: list the drawers\nblockers: none\nrepo: shop\n${EffectString.repeat(50)('Many lines. ')}\nopen: ask the owner today`,
       );
-      yield* handoff('shop', 'merged', 'next', 5, 'task: weigh the boxes');
+      // A handoff that another one replaced is never chosen, also when it is the newest.
+      const replacedId = `tn_${EffectString.repeat(32)('1')}`;
+      yield* handoff('shop', 'replaced', 'f/old', 6, 'task: wrap the parcels', {
+        memoryId: replacedId,
+        schemaVersion: 10,
+      });
+      yield* handoff('shop', 'merged', 'next', 5, 'task: weigh the boxes', {
+        memoryId: `tn_${EffectString.repeat(32)('2')}`,
+        relations: [{type: 'supersedes', uri: `threadnote://memory/${replacedId}`}],
+        schemaVersion: 10,
+      });
       yield* handoff('shop', 'shop-next-step', 'f/next', 5, 'task: measure the shelves');
       yield* handoff('shop', 'invoice-export', 'f/invoices', 1, 'task: fix the invoice export');
       yield* handoff('shop', 'curtain-wash', 'f/now', 1, 'task: use warm water');
@@ -293,6 +311,7 @@ describe('Context Brief memory order', () => {
       yield* check([
         ['Continue the last work', resume, 'merged', 'of-another-branch:next'],
         ['continue', byDefault, 'merged', 'of-another-branch:next'],
+        ['Continue the work on f/old', resume, 'merged', 'of-another-branch:next'],
         ['Start the work on f/other: paint the door', resume, 'merged', 'of-another-branch:next'],
         ['Send the invoice to Berlin', resume, 'invoice-export', 'of-another-branch:f/invoices'],
         ['Continue to export the refunds', resume, 'refunds'],

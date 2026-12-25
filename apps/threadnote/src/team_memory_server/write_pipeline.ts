@@ -529,11 +529,10 @@ export const makeTeamMemoryWriter = Effect.fnUntraced(function* (options: TeamMe
       }),
     // The purged content check comes before the write rate limit, so a refused write takes no token. A write that
     // committed keeps its token, also when its journal record failed.
-    admitWrite: ({contentHash}) =>
+    admitWrite: ({content, memoryUri}) =>
       Effect.flatMap(
         Effect.suspend(() => {
-          if (contentHash === undefined || !purges.isPurgedContent(lane.share, contentHash))
-            return writeRate.take(lane.share);
+          if (!purges.isPurgedContent(lane.share, memoryUri, content)) return writeRate.take(lane.share);
           call.contentPurged = true;
           return Effect.fail(ShareWriteRefused.make({message: `The content was purged from share ${lane.share}.`}));
         }),
@@ -887,7 +886,7 @@ export const makeTeamMemoryWriter = Effect.fnUntraced(function* (options: TeamMe
           const coded = result.isError === true ? withFailureCode(result, 'write-rejected') : result;
           return {...coded, structuredContent: {...structuredOf(coded), share}} satisfies CallToolResult;
         }
-        if (purges.isPurgedContent(share, prepared.contentHash)) return yield* contentPurged(lane);
+        if (purges.isPurgedContent(share, prepared.memoryUri, prepared.content)) return yield* contentPurged(lane);
         const branch = teamMemoryProposalBranch(prepared);
         const {isOpen, mergedTip, openCount} = yield* proposals.lookUp(lane, head, branch);
         if (!isOpen) {

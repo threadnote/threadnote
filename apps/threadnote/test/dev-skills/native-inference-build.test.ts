@@ -10,6 +10,7 @@ import {
   MUSL_WORKFLOW_BWRAP_SHIM,
   nativeContainerFailureReport,
   nativeInferenceBuildEnvironment,
+  CONTAINER_DOWNLOAD,
   GNU_INFERENCE_COMPILER_BOOTSTRAP,
   gnuBuildContainerBootstrap,
   gnuContainerTypeScriptArguments,
@@ -750,7 +751,7 @@ if [ "$1" = --bun ] && [ "$2" = husky ]; then [ "$HUSKY" = 0 ] || exit 41; fi
           const bootstrap = gnuBuildContainerBootstrap(pins, checkout, path.join(checkout, 'run.mjs'), '1001:127');
           expect(() => gnuBuildContainerBootstrap(pins, checkout, 'run.mjs', 'runner')).toThrow('numeric uid:gid');
           // Everything before the first download: the exit trap is armed before any step can create root-owned files.
-          const preamble = EffectString.split('\ncurl ')(bootstrap)[0] ?? '';
+          const preamble = EffectString.split('\ndownload() {')(bootstrap)[0] ?? '';
           expect(preamble).toContain('trap ');
           const log = path.join(directory, 'chown.log');
           const chown = path.join(directory, 'chown');
@@ -778,6 +779,33 @@ if [ "$1" = --bun ] && [ "$2" = husky ]; then [ "$HUSKY" = 0 ] || exit 41; fi
           expect(unowned.status).toBe(1);
           expect(unowned.stderr).toContain('could not return the checkout to 1001:127');
         }),
+    );
+
+    it.effect.skipIf(process.platform === 'win32')('tries a refused container download again, and then fails', () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const directory = yield* fs.makeTempDirectoryScoped({prefix: 'native download '});
+        const calls = path.join(directory, 'calls');
+        for (const [name, body] of [
+          ['curl', `echo call >> '${calls}'; [ "$(wc -l < '${calls}')" -ge "$SUCCEEDS_AT" ] || exit 22`],
+          ['sleep', 'exit 0'],
+        ] as const) {
+          yield* fs.writeFileString(path.join(directory, name), `#!/bin/sh\n${body}\n`);
+          yield* fs.chmod(path.join(directory, name), 0o755);
+        }
+        const run = (succeedsAt: number) =>
+          Effect.gen(function* () {
+            yield* fs.remove(calls, {force: true});
+            const {exitCode} = Bun.spawnSync({
+              cmd: ['sh', '-c', `set -eu\n${CONTAINER_DOWNLOAD}download https://example.invalid/file /dev/null`],
+              env: {...Bun.env, PATH: `${directory}:${Bun.env.PATH ?? ''}`, SUCCEEDS_AT: String(succeedsAt)},
+            });
+            return {exitCode, calls: EffectString.split('\n')(yield* fs.readFileString(calls)).length - 1};
+          });
+        expect(yield* run(3)).toEqual({exitCode: 0, calls: 3});
+        expect(yield* run(99)).toEqual({exitCode: 1, calls: 6});
+      }),
     );
 
     it.effect.skipIf(process.platform === 'win32')(

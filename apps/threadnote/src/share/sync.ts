@@ -23,6 +23,7 @@ import {
 } from '../utils.js';
 
 import {
+  backUpRewrittenFile,
   assertSharedMemoryIdentityAvailable,
   conflictId,
   formatShareConflictNextSteps,
@@ -277,6 +278,11 @@ function enqueueShareOperation<A, E, R>(
   return action();
 }
 
+const localCommitsWarning = (name: string, config: ShareTeamConfig) =>
+  shareTeamAccess(config) === 'read-only'
+    ? `Shared team "${name}" is read-only and has local commits ahead of upstream; skipped automatic sync. Run \`threadnote share sync --team ${name}\` to see what to do.`
+    : `Shared team "${name}" has local commits ahead of upstream; skipped automatic sync. Run \`threadnote share sync --team ${name}\` to publish or reconcile them.`;
+
 const fetchShareUpdateStatuses = Effect.fn('share.fetchShareUpdateStatuses')(function* (
   config: ShareRuntime,
   selectedTeams: ReadonlySet<string>,
@@ -302,11 +308,18 @@ const fetchShareUpdateStatuses = Effect.fn('share.fetchShareUpdateStatuses')(fun
     git ??= yield* requiredExecutable('git');
     const fetchArguments = ['-C', team.worktree, ...SHARE_FETCH];
     const gitPath = git;
-    const readBehind = gitOutput(
-      team.worktree,
-      ['rev-list', '--count', 'HEAD..@{u}'],
-      false,
-      AUTO_SHARE_GIT_TIMEOUT_MILLISECONDS,
+    const readPosition = Effect.map(
+      gitOutput(
+        team.worktree,
+        ['rev-list', '--left-right', '--count', 'HEAD...@{u}'],
+        false,
+        AUTO_SHARE_GIT_TIMEOUT_MILLISECONDS,
+      ),
+      counts => {
+        if (counts === undefined) return undefined;
+        const [ahead, behind] = EffectArray.map(EffectString.split(/\s+/u)(counts), Number);
+        return {ahead: ahead || 0, behind: behind || 0};
+      },
     );
     const fetchResult = yield* assertShareRemoteUnchanged({name, worktree: team.worktree}, team.remote).pipe(
       Effect.andThen(
@@ -326,7 +339,7 @@ const fetchShareUpdateStatuses = Effect.fn('share.fetchShareUpdateStatuses')(fun
         }`,
       );
       // An earlier check can have fetched commits that wait for a sync, and that sync needs no network.
-      const fetched = options.alwaysFetch === true ? yield* readBehind : undefined;
+      const fetched = options.alwaysFetch === true ? yield* readPosition : undefined;
       const receipt = options.alwaysFetch === true ? yield* readFreshShareFetchReceipt(config, name, team) : undefined;
       if (receipt?.succeeded !== true)
         yield* persistShareFetchReceipt(config, {
@@ -339,11 +352,11 @@ const fetchShareUpdateStatuses = Effect.fn('share.fetchShareUpdateStatuses')(fun
           warning,
           worktree: team.worktree,
         });
-      statuses.push({behind: Number.parseInt(fetched ?? '0', 10) || 0, team: name, warning});
+      statuses.push({behind: fetched?.behind ?? 0, team: name, warning});
       continue;
     }
-    const behind = yield* readBehind;
-    if (behind === undefined) {
+    const position = yield* readPosition;
+    if (position === undefined) {
       const warning = (yield* isShareGitOperationInProgress(git, team.worktree))
         ? openGitOperationWarning(name)
         : `Auto-sync check for shared team "${name}" failed: could not read upstream behind count.`;
@@ -360,17 +373,20 @@ const fetchShareUpdateStatuses = Effect.fn('share.fetchShareUpdateStatuses')(fun
       statuses.push({behind: 0, team: name, warning});
       continue;
     }
-    const behindCount = Number.parseInt(behind, 10) || 0;
+    const {ahead, behind} = position;
+    // A sync runs only for a team that is behind, so without this nobody sees that a commit waits.
+    const waiting = ahead > 0 && behind === 0 ? {warning: localCommitsWarning(name, team)} : {};
     yield* persistShareFetchReceipt(config, {
-      behind: behindCount,
+      behind,
       checkedAt: yield* Clock.currentTimeMillis,
       remote: team.remote,
       succeeded: true,
       team: name,
       version: SHARE_FETCH_RECEIPT_VERSION,
+      ...waiting,
       worktree: team.worktree,
     });
-    statuses.push({behind: behindCount, team: name});
+    statuses.push({behind, team: name, ...waiting});
   }
   return statuses;
 });
@@ -466,6 +482,7 @@ function boundedShareFetchWarning(message: string): string {
     : `${Effect2.pipe(warning, EffectString.slice(0, SHARE_FETCH_WARNING_MAXIMUM_LENGTH - 1))}…`;
 }
 
+/** Returns the files of the named team whose local change this sync dropped; without a team, it names none. */
 export const runShareSync = Effect.fn('share.runShareSync')(function* (
   config: ShareRuntime,
   options: ShareSyncOptions,
@@ -479,8 +496,7 @@ export const runShareSync = Effect.fn('share.runShareSync')(function* (
         message: 'No shared teams configured. Run: threadnote share init <remote-url>',
       });
     }
-    yield* runShareSyncForTeam(config, team, options);
-    return;
+    return yield* runShareSyncForTeam(config, team, options);
   }
 
   const failures: string[] = [];
@@ -506,6 +522,7 @@ export const runShareSync = Effect.fn('share.runShareSync')(function* (
       ),
     });
   }
+  return [];
 });
 
 /** Checks out the share branch in a clone without a commit, when the remote has that branch now. */
@@ -547,7 +564,7 @@ const runShareSyncForTeam = Effect.fn('share.runShareSyncForTeam')(function* (
       beforeRev = yield* headCommit;
       if (beforeRev === '' && readOnly) {
         yield* Console.log(`The branch of shared team "${team.name}" has no commit yet, so there is nothing to sync.`);
-        return;
+        return [];
       }
     }
     yield* restoreSharePurgeTombstones(worktree);
@@ -719,6 +736,7 @@ const runShareSyncForTeam = Effect.fn('share.runShareSyncForTeam')(function* (
       ]),
     );
   }
+  return prepared?.dropped ?? [];
 });
 
 /**
@@ -763,6 +781,7 @@ const prepareShareSync = Effect.fn('share.prepareSync')(function* (
       acceptRewrite: options.acceptRewrite,
       beforeRev: options.beforeRev,
       message: options.message ?? `share: sync ${DateTime.formatIso(yield* DateTime.now)}`,
+      backUp: (relativePath, content) => backUpRewrittenFile(config, team.name, relativePath, content),
       persist: changes => keepPendingChanges(config, team.name, state, mergeChanges(pending, changes)),
       report: options.report,
     },
@@ -825,12 +844,7 @@ const runShareSyncQuiet = Effect.fn('share.runShareSyncQuiet')(function* (
   if (history.unpushed > 0) {
     return {
       synced: false,
-      warnings: [
-        ...pendingMemoryIngestWarnings(state, team.name),
-        shareTeamAccess(team.config) === 'read-only'
-          ? `Shared team "${team.name}" is read-only and has local commits ahead of upstream; skipped automatic sync. Run \`threadnote share sync --team ${team.name}\` to see what to do.`
-          : `Shared team "${team.name}" has local commits ahead of upstream; skipped automatic sync. Run \`threadnote share sync --team ${team.name}\` to publish or reconcile them.`,
-      ],
+      warnings: [...pendingMemoryIngestWarnings(state, team.name), localCommitsWarning(team.name, team.config)],
     };
   }
 
