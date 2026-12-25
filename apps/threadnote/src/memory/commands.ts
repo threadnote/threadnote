@@ -304,7 +304,7 @@ export const runRemember = Effect.fn('runRemember')(function* (config: RuntimeCo
     clearedCount: clearedRelationCount,
     keptNote,
     relations,
-  } = relationsOfReplacement(replaced?.metadata.relations, authoredRelations.relations);
+  } = yield* relationsOfReplacement(replaced?.metadata.relations, authoredRelations.relations);
   // Projection computes source_hash from canonical content. Keeping the
   // high-entropy digest out of Threadnote's indexed memory preserves semantic
   // retrieval quality while the stable identity and lifecycle fields remain

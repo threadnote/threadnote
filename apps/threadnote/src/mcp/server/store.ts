@@ -598,7 +598,7 @@ export function registerStoreTool(
           sourceMemoryId: replaceTarget?.metadata.memoryId,
           sourceUri: replaceUri,
         });
-        const replacementRelations = relationsOfReplacement(
+        const replacementRelations = yield* relationsOfReplacement(
           replaceTarget?.metadata.relations,
           authoredRelations.relations,
         );
@@ -955,7 +955,7 @@ function withHandoffResumeReceipt(
 
 function withMemoryRelationReceipt(
   result: CallToolResult,
-  {clearedCount, keptNote}: ReturnType<typeof relationsOfReplacement>,
+  {clearedCount, keptNote}: Effect.Success<ReturnType<typeof relationsOfReplacement>>,
 ): CallToolResult {
   if (result.isError === true) return result;
   const notes = [

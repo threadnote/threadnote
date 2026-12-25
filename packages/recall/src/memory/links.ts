@@ -449,9 +449,19 @@ const selectRetiredSuperseders = Effect.fn('recall.selectRetiredSuperseders')(fu
           EffectArray.map(batch, () => '?'),
           ', ',
         )})
+      ), retired AS (
+        SELECT target.id AS target_id, link.*
+        FROM target CROSS JOIN retired_supersedes AS link ON link.target_memory_id = target.memory_id
+        UNION ALL
+        -- A shared memory keeps its place, and its document, when its status changes.
+        SELECT target.id, link.target_memory_id, source.uri, source.source_path, link.source_memory_id, source.recorded_at
+        FROM target CROSS JOIN memory_links AS link
+          ON link.target_memory_id = target.memory_id AND link.target_memory_id <> '' AND link.relation_type = 'supersedes'
+        CROSS JOIN documents AS source ON source.id = link.source_document_id
+        WHERE json_extract(source.candidate_json, '$.status') IN ('archived', 'superseded')
       )
       SELECT DISTINCT link.target_memory_id, link.source_uri, link.source_path, link.source_memory_id
-      FROM target CROSS JOIN retired_supersedes AS link ON link.target_memory_id = target.memory_id
+      FROM retired AS link CROSS JOIN target ON target.id = link.target_id
       WHERE (target.recorded_at IS NULL OR link.recorded_at IS NULL OR link.recorded_at >= target.recorded_at)
         AND NOT EXISTS (
           SELECT 1 FROM memory_links AS restored

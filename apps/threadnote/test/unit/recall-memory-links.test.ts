@@ -375,7 +375,7 @@ describe('recall memory links', () => {
       yield* write('third', supersedes('second'));
       expect(yield* replaced(true)).toEqual(['tn_first', 'tn_second']);
 
-      yield* archive('second', supersedes('first'));
+      const second = yield* archive('second', supersedes('first'));
       expect(yield* replaced()).toEqual(['tn_first', 'tn_second']);
       const third = yield* archive('third', supersedes('second'));
       expect(yield* replaced()).toEqual(['tn_first']);
@@ -383,11 +383,21 @@ describe('recall memory links', () => {
       expect(yield* replaced(false, '/durable/projects/threadnote')).toEqual(['tn_first']);
       expect(yield* replaced(false, '/shared')).toEqual([]);
 
+      // A shared successor keeps its address when its status changes.
+      yield* fs.rename(third, memoryPath(path, home, user, 'third'));
+      yield* write('third', {...supersedes('first'), status: 'superseded', timestamp: '2026-09-02T00:00:00.000Z'});
+      yield* fs.remove(second);
+      yield* expireRecallIndexValidation(home, false, [memoryUri(user, 'third')]);
+      expect(yield* replaced()).toEqual(['tn_first']);
+      yield* fs.remove(memoryPath(path, home, user, 'third'));
+      yield* expireRecallIndexValidation(home, false, [memoryUri(user, 'third')]);
+      expect(yield* replaced()).toEqual([]);
+
       // An expired rule was right for a limited time only.
       yield* archive('second', {...supersedes('first'), validTo: '2026-09-01T00:00:00.000Z'});
       yield* TestClock.setTime(Date.parse('2026-09-03T00:00:00.000Z'));
       expect(yield* replaced()).toEqual([]);
-      const second = yield* archive('second', supersedes('first'));
+      yield* archive('second', supersedes('first'));
       expect(yield* replaced()).toEqual(['tn_first']);
 
       // A header with an address names the memory that was there before a move, not a new one at that address.
@@ -411,7 +421,6 @@ describe('recall memory links', () => {
       yield* expireRecallIndexValidation(home, false, [memoryUri(user, 'first')]);
       expect(yield* replaced()).toEqual(['tn_first']);
       yield* fs.remove(second);
-      yield* fs.remove(third);
       expect(yield* replaced()).toEqual([]);
     }).pipe(provideTestLayer(ApplicationLayer)),
   );

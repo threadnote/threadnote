@@ -104,7 +104,7 @@ export const initializeRecallDatabase = Effect.fn('recall.initializeDatabase')(f
       )
     ) WITHOUT ROWID
   `);
-  // An archived memory has no document here, but the memory that it replaced stays replaced.
+  // The active index has no document for an archived memory, but the memory that it replaced stays replaced.
   yield* sql.unsafe(`
     CREATE TABLE IF NOT EXISTS retired_supersedes (
       target_memory_id TEXT NOT NULL,
