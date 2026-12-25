@@ -129,9 +129,17 @@ When an automatic sync does not finish, recall and read show the newest warning 
 and the CLI shows it at most once an hour. `threadnote doctor` shows it each time. The warning goes away after a good
 sync.
 
+When two people change different parts of one memory, `share sync` merges both edits and keeps the later time in the
+header. When they change the same text, the sync stops with an open Git rebase. The message names the files and the
+steps: edit the files, add them, continue the rebase, and sync again. A sync or a publish refuses a memory that still
+has the conflict markers of the merge.
+
 While a Git operation is open in the worktree of the team, `share conflict resolve` writes nothing. It also writes
-nothing when the clone and the remote both have new commits. The message names the Git steps: add the files, continue or
-abort the rebase, and then run `threadnote share sync --team <name>`.
+nothing when the clone and the remote both have new commits. Run `threadnote share sync --team <name>` first.
+
+When its push fails, for example because the remote has newer commits, `share publish` syncs the team once and tries
+again. If that sync stops, your personal copy stays. After a good sync, publish the memory again. When the team
+purged or deleted the memory, the publish stops and does not send it again.
 
 ## Change the remote address
 
@@ -259,6 +267,42 @@ path rewrite. The memory-share scrubber does not run on these artifacts; `--reda
 binary content without explicit permission, embedded binary credentials, machine-local paths in binaries, reserved
 tokens, and locally modified installs are blocked. Declared pack `pathRewrites` still tokenize repo-root paths for
 portable install.
+
+Each agent installs into its own folder:
+
+| Agent                 | Skills                                       |
+| --------------------- | -------------------------------------------- |
+| Codex                 | `~/.codex/skills/threadnote/<team>/<skill>`  |
+| Cursor and Grok Build | `~/.cursor/skills/threadnote/<team>/<skill>` |
+| Claude Code           | `~/.claude/skills/threadnote/<team>/<skill>` |
+
+Use `--agent cursor` for Grok Build. Packs install into `skills/threadnote-packs/<team>/<pack>` in the same agent
+folder.
+
+Claude Code reads only the direct folders in `~/.claude/skills`. Therefore, Threadnote writes a plugin manifest at
+`~/.claude/skills/threadnote/.claude-plugin/plugin.json`, and one for `threadnote-packs`. The manifest lists each
+installed skill folder. This needs Claude Code 2.1.157 or later. Start a new session after an install. Claude Code
+then shows:
+
+- A skill as `/threadnote:<skill>`.
+- A skill from a pack as `/threadnote-packs:<skill>`.
+- A command from `~/.claude/commands/threadnote/<team>/<name>.md` as `/threadnote:<team>:<name>`.
+
+The skill name comes from `name` in `SKILL.md`. Without a `name`, it comes from the folder.
+
+An update, `threadnote repair` or `threadnote install` also refreshes the manifest. An installation from an older
+Threadnote release thus needs no command. Your organization can limit plugins with
+`strictKnownMarketplaces`. In that case, it must allow the source `skills-dir`. If two installed skills in one
+namespace have the same name, Claude Code shows only one of them. Threadnote does not change a `plugin.json` that it
+did not write.
+
+To remove a skill, delete its folder. To remove all skills, delete the full `threadnote` or `threadnote-packs` folder.
+Claude Code can report the missing path of a deleted skill folder one time, in `/plugin`. The Threadnote hook at
+session start, the next install or the next repair then corrects the manifest. An install that selects the deleted skill
+installs it again while the team shares it. An install without `--name` selects it.
+
+`threadnote uninstall` removes the manifests and keeps the skill files. `threadnote share remove` also keeps the
+installed skills. To remove them, delete their folder.
 
 ## Organization credentials
 

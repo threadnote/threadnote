@@ -8,7 +8,7 @@ import {runBinaryCommandEffect} from '@threadnote/platform/command';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {localUserMemoriesRoot} from '../../src/memory/migrations.js';
-import {recordIsOnBranch, selectProjectMemoryPointers} from '../../src/memory/project_pointers.js';
+import {pointerTitle, recordIsOnBranch, selectProjectMemoryPointers} from '../../src/memory/project_pointers.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 
 const BRANCH = 'f/pointer-work';
@@ -95,6 +95,27 @@ describe('recordIsOnBranch', () => {
   it('rejects other branches and mentions that are not the branch of the handoff', () => {
     for (const body of ['branch: f/a+x', 'Branch f/a-2 is pushed.', 'Merged into branch f/a.', 'the branch f/a', 'f/a'])
       expect(on(body), body).toBe(false);
+  });
+});
+
+describe('pointerTitle', () => {
+  const title = (body: string) =>
+    pointerTitle(
+      {
+        body,
+        content: body,
+        headerTitle: 'HANDOFF',
+        metadata: {kind: 'handoff', sourceAgentClient: 'cli', status: 'active', timestamp: '', topic: 'f/retry'},
+        uri: 'threadnote://user/tester/memories/handoffs/active/repo/f-retry.md',
+      },
+      'handoff',
+    );
+
+  it('uses the topic for the text that `threadnote handoff` writes without a task', () => {
+    const generated = 'repo: r\nbranch: f/retry\ntask: unspecified\n\nfiles_touched:\n- none';
+    expect(title(generated)).toBe('f/retry');
+    expect(title(EffectString.replace('unspecified', 'Fix the retry')(generated))).toBe('Fix the retry');
+    expect(title('task: unspecified\n\nThe retry works.')).toBe('The retry works.');
   });
 });
 
@@ -194,7 +215,7 @@ describe('selectProjectMemoryPointers', () => {
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
-  effectIt.effect('skips generated workflow records and one broken file, and lists user notes', () =>
+  effectIt.effect('skips generated workflow records and one broken file, and lists user notes before a closeout', () =>
     Effect.gen(function* () {
       const {config, fs, repository, root, write} = yield* setup;
       yield* write(
@@ -225,16 +246,20 @@ describe('selectProjectMemoryPointers', () => {
       yield* write(
         'durable/projects/pointer-repo',
         'workflow-a-implemented-architecture',
-        {sourceAgentClient: 'threadnote', timestamp: '2026-03-02T00:00:00.000Z'},
+        {
+          sourceAgentClient: 'threadnote',
+          sourceSessionId: 'native-v1-task-1',
+          timestamp: '2026-03-02T00:00:00.000Z',
+        },
         'Closeout with real text.',
       );
       yield* fs.writeFileString(`${root}/durable/projects/pointer-repo/broken.md`, 'not a memory document');
       const selection = yield* selectProjectMemoryPointers(config, {callerCwd: repository});
       expect(EffectArray.map(selection?.pointers ?? [], pointer => pointer.title)).toEqual([
-        'Closeout with real text.',
         'A user note named like a workflow.',
         'Another user note named like a workflow.',
         'A note that stays listed.',
+        'Closeout with real text.',
       ]);
       expect(selection?.available).toBe(4);
     }).pipe(provideTestLayer(ApplicationLayer)),

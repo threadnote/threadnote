@@ -13,6 +13,7 @@ import {
   writeAgentIntegrationRegistry,
   type AgentIntegrationMcpReceipt,
 } from '@threadnote/threadnote/agent_integration/registry';
+import {REPLACED_CLAUDE_HOOK_COMMANDS} from '@threadnote/threadnote/constants';
 import {withCodexHooks} from '@threadnote/threadnote/codex/hooks';
 import {withCursorHooks} from '@threadnote/threadnote/cursor/hooks';
 import {captureConsole} from '@threadnote/threadnote/effect/console';
@@ -435,6 +436,7 @@ describe('hook defaults', () => {
           ...marked,
           ...EffectArray.map(marked, group => (isJsonObject(group) ? {...group, _threadnote: undefined} : group)),
           old,
+          ...EffectArray.map(REPLACED_CLAUDE_HOOK_COMMANDS, command => ({hooks: [{type: 'command', command}]})),
         ];
       });
       yield* f.write(f.files.claude, JSON.stringify({hooks: doubled}));

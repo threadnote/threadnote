@@ -16,10 +16,11 @@ import {
   memoryCodeCitationSharingBlockerMessage,
 } from '@threadnote/memory/code/citation-policy';
 import {hasDeferredCodeAnchorIntent} from '../memory/deferred/code_anchor.js';
-import {canonicalMemoryDocumentContent, type MemoryRecord} from '@threadnote/memory/document';
+import {canonicalMemoryDocumentContent, parseMemoryDocument, type MemoryRecord} from '@threadnote/memory/document';
 import {projectKnowledgeDeltaV1} from '@threadnote/memory/knowledge_delta';
 import {readMaintenanceMemoryRecords} from '../memory/maintenance/records.js';
 import {MemoryOperationError} from '../memory/migrations.js';
+import {hasSameNoteNameKey} from '../memory/note_address.js';
 import {withSharedRepositoryLock} from '../effect/share/lock.js';
 import {assertSafeShareRelativePath, assertShareTeamWritable, resolveTeam} from '../share/core.js';
 import {gitFileContent} from '../share/git.js';
@@ -28,6 +29,8 @@ import type {CommandResult} from '@threadnote/platform/command';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {
   buildKnowledgeDeltaGitProposalV1,
+  earlierSharedDurablePath,
+  sharedDurablePath,
   verifyKnowledgeDeltaGitProposalV1,
   type ReviewedSharedMemoryMutationV1,
 } from './knowledge_delta.js';
@@ -615,8 +618,12 @@ function reviewedMutation(
         `Candidate ${candidateId} cannot be shared: ${memoryCodeCitationSharingBlockerMessage(citationBlocker)}.`,
       );
     }
-    const targetPath = yield* sharedTargetPath(review.project, source.metadata.topic);
-    const targetContent = yield* gitFileContent(worktree, baseCommit, targetPath);
+    const {content: targetContent, path: targetPath} = yield* sharedTarget(
+      worktree,
+      baseCommit,
+      review.project,
+      source.metadata.topic,
+    );
     const expectedTarget =
       targetContent === undefined
         ? ({state: 'absent'} as const)
@@ -633,20 +640,39 @@ function reviewedMutation(
       operation: targetContent === undefined ? 'create' : 'replace',
       sourceContent: source.content,
       sourceUri: source.uri,
+      targetPath,
     } satisfies ReviewedSharedMemoryMutationV1;
   });
 }
 
-function sharedTargetPath(projectInput: string, topicInput: string | undefined) {
-  return Effect.try({
+/** The shared note of these names in the base commit, also at the path of an earlier version. */
+const sharedTarget = Effect.fn('gitProposal.sharedTarget')(function* (
+  worktree: string,
+  baseCommit: string,
+  projectInput: string,
+  topicInput: string | undefined,
+) {
+  const {earlierPath, path, project, topic} = yield* Effect.try({
     try: () => {
       const project = validatePortableSegment(projectInput);
       const topic = validatePortableSegment(topicInput ?? '');
-      return assertSafeShareRelativePath(`durable/projects/${project}/${topic}.md`);
+      return {
+        earlierPath: earlierSharedDurablePath(project, topic),
+        path: sharedDurablePath(project, topic),
+        project,
+        topic,
+      };
     },
     catch: () => operationError('The reviewed project/topic is not a portable shared-memory path.'),
   });
-}
+  const content = yield* gitFileContent(worktree, baseCommit, path);
+  if (content !== undefined || earlierPath === path) return {content, path};
+  const earlier = yield* gitFileContent(worktree, baseCommit, earlierPath);
+  const stored = earlier === undefined ? undefined : parseMemoryDocument('threadnote://proposal/target', earlier);
+  return stored !== undefined && hasSameNoteNameKey(stored.metadata, {kind: 'durable', project, topic})
+    ? {content: earlier, path: earlierPath}
+    : {content: undefined, path};
+});
 
 const writeProposalArtifact = Effect.fn('gitProposal.writeArtifact')(function* (
   output: string,

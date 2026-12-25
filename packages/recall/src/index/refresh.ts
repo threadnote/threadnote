@@ -1108,6 +1108,8 @@ export function recallSourceIsIntentionallyExcluded(
 function excludedDirectory(path: string, includeInactive: boolean): boolean {
   const normalized = Effect2.pipe(path, EffectString.replaceAll('\\', '/')) + '/';
   if (Effect2.pipe(normalized, EffectString.includes('/agent-artifacts/packs/'))) return true;
+  // The pages of a shared plan are machine data. The start of a plan reads them by address.
+  if (/\/durable\/projects\/[^/]+\/portable-plans\//u.test(normalized)) return true;
   return (
     !includeInactive &&
     (Effect2.pipe(normalized, EffectString.includes('/archived/')) ||

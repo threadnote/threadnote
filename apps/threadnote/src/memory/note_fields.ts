@@ -39,7 +39,7 @@ export function withMissingNoteLineReceipt(
       ...result.content,
       {
         type: 'text',
-        text: `The note has no ${names} line; to add ${missing.length === 1 ? 'it' : 'them'}, save the note again with replaceUri: "${memoryUri}" and the same project, topic, codeRefs and relations.`,
+        text: `The note is saved. It has no ${names} line. Add ${missing.length === 1 ? 'it' : 'them'} the next time you update this note.`,
       },
     ],
     structuredContent: {...result.structuredContent, missingNoteLines: missing},

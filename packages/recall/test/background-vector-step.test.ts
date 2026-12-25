@@ -1006,7 +1006,8 @@ describe('resumable recall vector preparation', () => {
       yield* f.fs.writeFileString(
         f.resource,
         EffectArray.join(
-          EffectArray.makeBy(125, n => '# Section ' + String(n) + '\n\nDistinct section payload ' + String(n)),
+          // Each different text costs one turn. Seven does not divide 100, so a resume on a wrong page changes the vectors.
+          EffectArray.makeBy(125, n => '# Section ' + String(n % 7) + '\n\nSection payload ' + String(n % 7)),
           '\n\n',
         ),
       );

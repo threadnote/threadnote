@@ -8,6 +8,7 @@ import {
 } from '@threadnote/memory/candidate';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {canonicalMemoryDocumentContent, formatMemoryDocument} from '@threadnote/memory/document';
+import {noteFileName} from '@threadnote/store/resource-segment';
 import {Effect, Schema} from 'effect';
 import {execFile} from '@threadnote/testing/node-child-process';
 import {mkdir, mkdtemp, readFile, rm, writeFile} from '@threadnote/testing/node-fs-promises';
@@ -53,6 +54,9 @@ const decodeGitProposalArtifact = Schema.decodeUnknownSync(GitProposalArtifactSc
 
 const execFilePromise = promisify(execFile);
 const roots: string[] = [];
+// The shared note has the path of an earlier version, and the personal one has the path of this version.
+const TOPIC = '請求';
+const SOURCE_NAME = noteFileName({project: 'threadnote', topic: TOPIC});
 
 afterEach(async () => {
   await Promise.all(EffectArray.map(roots.splice(0), root => rm(root, {force: true, recursive: true})));
@@ -70,7 +74,7 @@ describe('Knowledge Delta Git proposal CLI', () => {
     await git(worktree, ['config', 'user.name', 'Threadnote Test']);
     await git(worktree, ['remote', 'add', 'origin', 'https://example.com/threadnote/shared.git']);
 
-    const targetPath = join(worktree, 'durable', 'projects', 'threadnote', 'git-proposal.md');
+    const targetPath = join(worktree, 'durable', 'projects', 'threadnote', 'unknown.md');
     await mkdir(join(targetPath, '..'), {recursive: true});
     await writeFile(
       targetPath,
@@ -84,7 +88,7 @@ describe('Knowledge Delta Git proposal CLI', () => {
           sourceAgentClient: 'test',
           status: 'active',
           timestamp: '2026-09-16T00:00:00.000Z',
-          topic: 'git-proposal',
+          topic: TOPIC,
           trust: 'approved',
           visibility: 'shared',
         },
@@ -104,13 +108,13 @@ describe('Knowledge Delta Git proposal CLI', () => {
       project: 'threadnote',
       sourceAgentClient: 'test',
       task: 'Exercise share propose',
-      topic: 'git-proposal',
+      topic: TOPIC,
     };
     const draft = await run(buildCandidateReview(input, [], new Date('2026-09-17T00:00:00.000Z')));
     const candidate = draft.candidates[0];
     expect(candidate).toBeDefined();
     if (!candidate) throw new Error('Expected a durable candidate.');
-    const sourceUri = 'threadnote://user/local/memories/durable/projects/threadnote/git-proposal.md';
+    const sourceUri = `threadnote://user/local/memories/durable/projects/threadnote/${SOURCE_NAME}`;
     const sourcePath = join(
       home,
       'data',
@@ -121,7 +125,7 @@ describe('Knowledge Delta Git proposal CLI', () => {
       'durable',
       'projects',
       'threadnote',
-      'git-proposal.md',
+      SOURCE_NAME,
     );
     await mkdir(join(sourcePath, '..'), {recursive: true});
     const sourceContent = formatMemoryDocument(
@@ -135,7 +139,7 @@ describe('Knowledge Delta Git proposal CLI', () => {
         sourceAgentClient: 'test',
         status: 'active',
         timestamp: '2026-09-17T00:00:00.000Z',
-        topic: 'git-proposal',
+        topic: TOPIC,
         trust: 'approved',
         visibility: 'personal',
       },
@@ -177,7 +181,7 @@ describe('Knowledge Delta Git proposal CLI', () => {
         {
           memory: {id: 'tn_existing_shared_identity'},
           operation: 'replace',
-          path: 'durable/projects/threadnote/git-proposal.md',
+          path: 'durable/projects/threadnote/unknown.md',
           targetPrecondition: {expectedMemoryId: 'tn_existing_shared_identity', state: 'present'},
         },
       ],

@@ -792,10 +792,10 @@ const prepareRecallSectionsAttempt = Effect.fn('recall.prepareSectionsAttempt')(
 const SUPERSEDER_LINKS_PER_CANDIDATE = 2;
 
 /** One bounded incoming-link read; the index proves each current, eligible active source before it returns a link. */
-const readRecallSupersedesEdges = Effect.fn('recall.readSupersedesEdges')(function* <R>(
+export const readRecallSupersedesEdges = Effect.fn('recall.readSupersedesEdges')(function* (
   config: RecallRuntimeConfig,
-  candidates: readonly RecallCandidate[],
-  input: PrepareRecallSectionsInput<R>,
+  candidates: readonly Pick<RecallCandidate, 'memoryId' | 'status'>[],
+  input: Pick<PrepareRecallSectionsInput<never>, 'allowedUriScopes' | 'eligibility'>,
 ) {
   const memoryIds = [
     ...new Set(

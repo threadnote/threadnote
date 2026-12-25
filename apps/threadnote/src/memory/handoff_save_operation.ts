@@ -21,9 +21,11 @@ import {
   runtimeReadBoundedStableRegularFile,
   SystemInfo,
 } from '@threadnote/platform/system';
+import {isJsonObject} from '@threadnote/platform/json';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {fromPromise, fromPromiseInterruptible} from '@threadnote/platform/errors';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
+import type {McpCallToolResult} from '../effect/ai/mcp.js';
 import type {DoctorCheck} from '../types.js';
 import {observeCanonicalProcessInstanceIdentity} from '../process/process_identity.js';
 import {
@@ -32,6 +34,7 @@ import {
   CurrentHandoffSaveObserver,
   HANDOFF_SAVE_HISTORY_LIMIT,
   HANDOFF_SAVE_RECEIPT_BYTES,
+  HANDOFF_SAVE_RESPONSE_TEXT_CHARACTERS,
   CurrentHandoffSaveWaits,
   HANDOFF_SAVE_WORKER_ARGUMENT,
   HANDOFF_SAVE_FAILURE_MESSAGE_CHARACTERS,
@@ -350,6 +353,7 @@ function resultForReceipt(value: HandoffSaveReceipt): CallToolResult {
   }
   if (value.stage === 'not-started' && value.response)
     return {
+      ...(value.response.structuredContent?.reason === SAVE_REFUSED ? {isError: true} : {}),
       content: [...value.response.content],
       structuredContent: {
         ...value.response.structuredContent,
@@ -364,25 +368,29 @@ function resultForReceipt(value: HandoffSaveReceipt): CallToolResult {
       message: 'The save worker recorded no reason.',
     };
     const retrySafe = handoffSaveRetrySafe(value);
+    const response = retrySafe ? value.response : undefined;
     return {
       isError: true,
-      content: [
-        {
-          type: 'text',
-          text: `Handoff save failed (${failure.code}): ${failure.message} ${
-            retrySafe
-              ? 'Nothing was written. Fix the cause, then resubmit; replacing an existing handoff needs its replaceUri.'
-              : 'The write may have been applied. Read the target memory and run threadnote repair before any resubmit.'
-          }`,
-        },
-      ],
+      content: response
+        ? [...response.content]
+        : [
+            {
+              type: 'text',
+              text: `Handoff save failed (${failure.code}): ${failure.message} ${
+                retrySafe
+                  ? 'Nothing was written. Fix the cause, then resubmit; replacing an existing handoff needs its replaceUri.'
+                  : 'The write may have been applied. Read the target memory and run threadnote repair before any resubmit.'
+              }`,
+            },
+          ],
       structuredContent: {
+        failureCode: failure.code,
+        retrySafe,
+        ...response?.structuredContent,
         operationId: value.operationId,
         state: retrySafe ? 'failed' : 'unknown',
         stage: value.stage,
-        failureCode: failure.code,
         failureMessage: failure.message,
-        retrySafe,
         possiblyApplied: value.possiblyApplied,
         canonicalObserved: value.canonicalObserved,
         lexicalVerified: value.lexicalVerified,
@@ -577,6 +585,17 @@ const workerNotReady = {
   ],
   structuredContent: {reason: 'worker-not-ready'},
 } satisfies typeof handoffSaveResponseSchema.Type;
+/** The `reason` of a save that the tool refused before it prepared a write. The response has the text of the tool. */
+const SAVE_REFUSED = 'save-refused';
+/** The answer of the tool for the receipt. A failure message has only the start of the text. */
+const refusalResponse = ({content, structuredContent}: McpCallToolResult): typeof handoffSaveResponseSchema.Type => ({
+  content: EffectArray.flatMap(content, part =>
+    part.type === 'text'
+      ? [{type: part.type, text: EffectString.slice(0, HANDOFF_SAVE_RESPONSE_TEXT_CHARACTERS)(part.text)}]
+      : [],
+  ),
+  ...(isJsonObject(structuredContent) ? {structuredContent} : {}),
+});
 
 /**
  * Only the parent sends go. Once a worker it never authorized has exited, nothing can still write for
@@ -1041,15 +1060,26 @@ export const runHandoffSaveWorker = Effect.fn('handoffSave.worker')(function* ()
       }).pipe(Effect.provideContext(observerContext), Effect.orDie),
   };
   const outcome = yield* Effect.gen(function* () {
-    const [{EffectMcpServerRegistry}, {registerStoreTool}] = yield* fromPromiseInterruptible(
+    const [{EffectMcpServerRegistry, mcpToolFailureResult}, {registerStoreTool}] = yield* fromPromiseInterruptible(
       () => Promise.all([import('../effect/ai/mcp.js'), import('../mcp/server/store.js')]),
       cause => cause,
     ).pipe(Effect.orDie);
     const registry = new EffectMcpServerRegistry();
     registerStoreTool(registry, config, 'remember_context', 'Store memory.');
-    const result = yield* registry
-      .invokeTool('remember_context', args)
-      .pipe(Effect.provideService(CurrentHandoffSaveObserver, observer));
+    const result = yield* registry.invokeTool('remember_context', args).pipe(
+      Effect.provideService(CurrentHandoffSaveObserver, observer),
+      // The same answer as from the MCP server. A failure after the write began must not hide a verified file.
+      Effect.catch(error => (value.possiblyApplied ? Effect.fail(error) : mcpToolFailureResult(Cause.fail(error)))),
+    );
+    if (result.isError === true && !value.prepared) {
+      // The parent did not get a ready frame, so this receipt is its answer.
+      const response = refusalResponse(result);
+      yield* persist({
+        stage: 'not-started',
+        response: {...response, structuredContent: {...response.structuredContent, reason: SAVE_REFUSED}},
+      });
+      return;
+    }
     if (!value.authorized || !value.prepared)
       return yield* Effect.die(new Error('Handoff completed without its required gate.'));
     const reason = Option.match(
@@ -1059,8 +1089,21 @@ export const runHandoffSaveWorker = Effect.fn('handoffSave.worker')(function* ()
         onSome: part => (part.type === 'text' ? part.text : ''),
       },
     );
-    // A rejection before the canonical write began leaves nothing to verify and stays safe to resubmit.
-    if (result.isError === true && !value.possiblyApplied) return yield* rejected('write-rejected', reason);
+    const message = EffectString.slice(0, HANDOFF_SAVE_FAILURE_MESSAGE_CHARACTERS)(reason);
+    // A rejection before the canonical write began leaves nothing to verify.
+    if (result.isError === true && !value.possiblyApplied) {
+      const response = refusalResponse(result);
+      yield* persist({
+        stage: 'failed',
+        failure: {code: 'write-rejected', message},
+        // The agent must read the note before it sends a refused replacement again.
+        response:
+          args.replaceUri === undefined
+            ? response
+            : {...response, structuredContent: {...response.structuredContent, retrySafe: false}},
+      });
+      return;
+    }
     const [{readMemoryRecordsByUri}, {canonicalMemoryDocumentContent}, {recallIndexStatus}] =
       yield* fromPromiseInterruptible(
         () =>
@@ -1077,7 +1120,6 @@ export const runHandoffSaveWorker = Effect.fn('handoffSave.worker')(function* ()
       sha256HexSync(canonicalMemoryDocumentContent(record.content)) === value.prepared.desiredRevision;
     if (result.isError === true) {
       // One write, so a worker that stops here never leaves a rejected save that looks saved.
-      const message = EffectString.slice(0, HANDOFF_SAVE_FAILURE_MESSAGE_CHARACTERS)(reason);
       yield* persist({canonicalObserved, stage: 'failed', failure: {code: 'write-rejected', message}});
       return;
     }

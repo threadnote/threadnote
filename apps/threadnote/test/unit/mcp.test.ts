@@ -1,4 +1,5 @@
 import {Array as EffectArray} from 'effect';
+import {reconcileClaudePluginManifests} from '@threadnote/threadnote/share/artifact/claude_plugin';
 import {it as effectIt} from '@effect/vitest';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 import {writeReleaseExecutable} from '../helpers/release-executable.js';
@@ -926,6 +927,11 @@ describe('JSON MCP host configuration', () => {
         const codexHooks = path.join(user, '.codex', 'hooks.json');
         yield* fs.makeDirectory(path.dirname(codexHooks), {recursive: true});
         yield* fs.writeFileString(codexHooks, JSON.stringify(withCodexHooks({})));
+        const shared = path.join(user, '.claude', 'skills', 'threadnote');
+        const sharedSkill = path.join(shared, 'default', 'reviewer', 'SKILL.md');
+        yield* fs.makeDirectory(path.dirname(sharedSkill), {recursive: true});
+        yield* fs.writeFileString(sharedSkill, '# Reviewer\n');
+        yield* reconcileClaudePluginManifests({dryRun: false}).pipe(Effect.provideService(SystemInfo, testSystem));
         const uninstall = (dryRun: boolean) =>
           captureConsole(runUninstall(testRuntime, {dryRun, preserveMemories: true})).pipe(
             Effect.map(result => result.output),
@@ -939,6 +945,8 @@ describe('JSON MCP host configuration', () => {
         expect(removal).toContain('Uninstall complete');
         expect(removal).toContain(testRuntime.agentContextHome);
         expect(yield* fs.readFileString(codexHooks)).not.toContain('threadnote');
+        expect(yield* fs.exists(path.join(shared, '.claude-plugin', 'plugin.json'))).toBe(false);
+        expect(yield* fs.exists(sharedSkill)).toBe(true);
 
         const cursorConfig: unknown = JSON.parse(yield* fs.readFileString(cursorPath));
         expect(cursorConfig).toMatchObject({mcpServers: {unrelated: {command: 'keep-me'}}});
