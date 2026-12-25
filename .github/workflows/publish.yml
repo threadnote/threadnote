@@ -14,7 +14,8 @@ concurrency:
 
 env:
   BUN_VERSION: 1.4.4
-  # `false` leaves the pure code graph case out of local-bins.e2e.ts: the graph is off by default in the product.
+  # `false` leaves the code graph parts out of local-bins.e2e.ts: the graph is off by default in the product. The check
+  # of the signed TypeScript compiler and the musl smoke still use the graph, because they check shipped files.
   CODE_GRAPH_CI: ${{ vars.CODE_GRAPH_CI == 'true' }}
 
 jobs:
