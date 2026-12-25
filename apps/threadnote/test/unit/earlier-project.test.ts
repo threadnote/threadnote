@@ -3,6 +3,7 @@ import {DateTime, Effect, FileSystem} from 'effect';
 import * as EffectString from 'effect/String';
 import {TestClock} from 'effect/testing';
 import {expect} from 'vitest';
+import {createMemoryCodeCitation, MEMORY_CODE_CITATION_SCHEMA_VERSION} from '@threadnote/memory/code/citation';
 import {formatMemoryDocument, type MemoryMetadata} from '@threadnote/memory/document';
 import {runCommandEffect} from '@threadnote/platform/command';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
@@ -13,6 +14,20 @@ import {localUserMemoriesRoot} from '../../src/memory/migrations.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 
 const ABSENT_COMMIT = EffectString.repeat(40)('a');
+
+const citation = (sourceCommit: string) =>
+  createMemoryCodeCitation({
+    version: 1,
+    extractorSet: 'test',
+    repositoryId: EffectString.repeat(64)('b'),
+    repositoryIdentityKind: 'remote',
+    sourceCommit,
+    sourceSnapshotId: `cgsn_${EffectString.repeat(40)('c')}`,
+    sourceDirty: false,
+    fileContentHash: {algorithm: 'sha256', value: EffectString.repeat(64)('d')},
+    path: 'src/pool.ts',
+    target: {kind: 'file'},
+  });
 
 const setup = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
@@ -45,6 +60,7 @@ const setup = Effect.gen(function* () {
       {
         kind: 'durable',
         project: 'oldname',
+        schemaVersion: MEMORY_CODE_CITATION_SCHEMA_VERSION,
         sourceAgentClient: 'test',
         status: 'active',
         timestamp: DateTime.formatIso(yield* DateTime.now),
@@ -119,6 +135,21 @@ effectIt.effect('needs more than one stray note from this repository', () =>
       for (const topic of ['a', 'b']) yield* write('durable/projects/oldname', topic, {sourceCommit: ABSENT_COMMIT});
       expect(yield* earlierProjectNotice(config, {callerCwd})).toBeUndefined();
       yield* write('durable/projects/oldname', 'second', {sourceCommit: commit});
+      expect(yield* earlierProjectNotice(config, {callerCwd})).toContain('"oldname"');
+    }),
+  ),
+);
+
+effectIt.effect('uses the stored repository address for commits that a fresh clone does not have', () =>
+  live(
+    Effect.gen(function* () {
+      const {config, makeClone, write} = yield* setup;
+      const {commit, directory: callerCwd} = yield* makeClone('fresh', 'newname');
+      const cited = (topic: string, sourceCommit: string) =>
+        write('shared/team/durable/projects/oldname', topic, {codeCitations: [citation(sourceCommit)], sourceCommit});
+      for (const topic of ['a', 'b', 'c']) yield* cited(topic, ABSENT_COMMIT);
+      expect(yield* earlierProjectNotice(config, {callerCwd})).toBeUndefined();
+      yield* cited('merged', commit);
       expect(yield* earlierProjectNotice(config, {callerCwd})).toContain('"oldname"');
     }),
   ),
