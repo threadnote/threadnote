@@ -96,7 +96,12 @@ describe('private scrubber matching clones', () => {
     const input = `token=value ${token} /Users/example/work C:\\Users\\example\\work`;
     for (let repeat = 0; repeat < 3; repeat += 1) {
       expect(redactSensitiveText(input)).toBe('token=[REDACTED] <secret> <local-path> <local-path>');
-      expect(applyScrubber(input, {redact: true})).toEqual({blocker: 'GitHub token', cleaned: input, redactions: []});
+      expect(applyScrubber(input, {redact: true})).toEqual({
+        blocker: 'GitHub token',
+        blockedAt: {line: 1, redactable: false},
+        cleaned: input,
+        redactions: [],
+      });
     }
   });
 

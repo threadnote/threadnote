@@ -21,6 +21,7 @@ import {applyPublicationScrubber} from '@threadnote/platform/scrubber';
 import {otherAddressOfNote} from '../../memory/note_address.js';
 import {
   existingSharedNoteRefusal,
+  publicationBlocker,
   sharePublicationLinkLines,
   sharePublishEligibilityError,
   sharePublishRelationWarnings,
@@ -151,9 +152,7 @@ export const runSharePublish = Effect.fn('share.runSharePublish')(function* (
     yield* Console.log(`PREVIEW source: ${sourceUri}`);
     yield* Console.log(`PREVIEW destination: ${targetUri}`);
     if (scrub.blocker) {
-      yield* Console.log(
-        `PREVIEW BLOCKED: ${scrub.blocker}. Strip the sensitive value or rerun with --redact for soft-leak patterns.`,
-      );
+      yield* Console.log(`PREVIEW BLOCKED: ${publicationBlocker(stripped, scrub, '--redact')}`);
       return;
     }
     for (const redaction of scrub.redactions) {
@@ -173,7 +172,7 @@ export const runSharePublish = Effect.fn('share.runSharePublish')(function* (
 
   if (scrub.blocker) {
     throw ShareOperationError.make({
-      message: `Refusing to publish ${sourceUri}: possible ${scrub.blocker}. Strip the sensitive value or pass --redact for soft-leak patterns.`,
+      message: `Refusing to publish ${sourceUri}: possible ${publicationBlocker(stripped, scrub, '--redact')}`,
     });
   }
   const worktree = team.config.worktree;
@@ -191,15 +190,14 @@ export const runSharePublish = Effect.fn('share.runSharePublish')(function* (
         message: `Refusing to publish ${sourceUri}: ${memoryCodeCitationSharingBlockerMessage(currentCitationBlocker)}.`,
       });
     }
-    const currentScrub = applyPublicationScrubber(
-      setMemoryVisibility(stripPersonalProvenanceForSharedPublication(currentRawContent), 'shared'),
-      {
-        redact: options.redact === true,
-      },
+    const currentStripped = setMemoryVisibility(
+      stripPersonalProvenanceForSharedPublication(currentRawContent),
+      'shared',
     );
+    const currentScrub = applyPublicationScrubber(currentStripped, {redact: options.redact === true});
     if (currentScrub.blocker) {
       throw ShareOperationError.make({
-        message: `Refusing to publish ${sourceUri}: possible ${currentScrub.blocker}. Strip the sensitive value or pass --redact for soft-leak patterns.`,
+        message: `Refusing to publish ${sourceUri}: possible ${publicationBlocker(currentStripped, currentScrub, '--redact')}`,
       });
     }
     const existingTarget =
