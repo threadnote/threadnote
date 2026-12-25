@@ -23,7 +23,7 @@ env:
 
 # The code graph and its semantic providers are off by default in the product, so their tests run here only when the
 # repository variable CODE_GRAPH_CI is `true`. `tools/ci/graph-lane.mjs` says which tests these are. The checks of the
-# files that the release ships always run, also the start of its TypeScript compiler.
+# files that the release ships always run, including the tests that start its TypeScript compiler.
 jobs:
   build:
     name: Build and qualify native release
@@ -201,7 +201,8 @@ jobs:
           apps/threadnote/test/unit/semantic-native-image-launch.test.ts
           --reporter=default --reporter=json --outputFile=.context/semantic-platform/darwin-signed-components.json
       - name: Darwin signed native TypeScript launch
-        # No other step starts the signed compiler before the release: macOS 15 on arm64 refuses the unsigned one.
+        # No other step starts a signed compiler before the release: macOS 15 on arm64 refuses the unsigned one.
+        # Without the graph switch, only the signed start and the test of that refusal run.
         if: ${{ !cancelled() && runner.os == 'macOS' && steps.native-typescript.outcome == 'success' }}
         run: >-
           bun --bun vitest run packages/graph/test/unit/code-graph.extractor-lazy-loading.test.ts

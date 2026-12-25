@@ -705,10 +705,11 @@ it('provisions one shared native TypeScript asset job per pinned host and restor
   const launch = step(releaseJobs.build, 'Darwin signed native TypeScript launch');
   expect(launch?.if).toBe(darwinIdentity?.if);
   const launchTest = 'packages/graph/test/unit/code-graph.extractor-lazy-loading.test.ts';
-  const names = /CODE_GRAPH_CI != 'true' && '-t "([^"]+)"'/u.exec(launch?.run ?? '')?.[1] ?? '';
+  const launchNames = ['refuses the source-mode compiler exactly', 'admits only the compiled-in signed compiler image'];
   expect(launch?.run).toContain(launchTest);
+  expect(launch?.run).toContain(`vars.CODE_GRAPH_CI != 'true' && '-t "${EffectArray.join(launchNames, '|')}"'`);
   // Vitest passes when a name filter selects nothing, so each name must exist in the test file.
-  for (const name of EffectString.split('|')(names)) expect(readFileSync(launchTest, 'utf8')).toContain(`'${name}`);
+  for (const name of launchNames) expect(readFileSync(launchTest, 'utf8')).toContain(`'${name}`);
 });
 
 it('scopes the P11 read pilot to the draft release head and uploads only the bounded summary', () => {
