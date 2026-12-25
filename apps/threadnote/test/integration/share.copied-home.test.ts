@@ -179,6 +179,33 @@ describe('the clone of a shared team', () => {
       }),
   );
 
+  rewriteTest('is initialized again for each of two teams', ({config, home, remote, root}) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      yield* runShareInit(config, remote, {team: 'second'});
+      const teams = join(home, 'share', 'teams.json');
+      const outside = join(root, 'elsewhere');
+      const inJson = (path: string) => EffectString.slice(1, -1)(JSON.stringify(path));
+      for (const folder of ['teams', 'worktrees']) {
+        const inside = join(home, 'share', folder);
+        yield* fs.makeDirectory(outside, {recursive: true});
+        yield* fs.rename(inside, join(outside, folder));
+        const text = yield* fs.readFileString(teams);
+        yield* fs.writeFileString(teams, EffectString.replaceAll(inJson(inside), inJson(join(outside, folder)))(text));
+      }
+      yield* runShareRemove(config, {team: 'default'});
+      yield* runShareInit(config, remote, {team: 'default'});
+      // That write of teams.json lost the recorded path of the other team.
+      const second = runShareInit(config, remote, {team: 'second'});
+      const message = yield* failureOf(second);
+      expect(message).toContain('share remove --team second`');
+      expect(message).not.toContain('share sync');
+      yield* runShareRemove(config, {team: 'second'});
+      yield* second;
+      for (const team of ['default', 'second']) yield* runShareSync(config, {team});
+    }),
+  );
+
   rewriteTest('is used when it has its own Git folder and teams.json names paths outside the home', fixture =>
     Effect.gen(function* () {
       const {config, home, root, worktree} = fixture;

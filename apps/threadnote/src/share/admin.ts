@@ -84,7 +84,9 @@ import {
   sharePushArguments,
 } from './remote_positions.js';
 import {ingestSharedWorktree} from './sync.js';
+import {userShell} from '@threadnote/platform/command';
 import {redactCredentialText} from '@threadnote/platform/scrubber';
+import {SystemInfo} from '@threadnote/platform/system';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -102,11 +104,16 @@ export const runShareInit = Effect.fn('share.runShareInit')(function* (
   const teamsFile = yield* readTeamsFile(config);
   const configured = teamsFile.teams[teamName];
   if (configured) {
+    // An init that stopped has its clone, because it adds the team after the clone.
+    const isCloned = yield* exists(configured.worktree);
+    const shell = userShell((yield* SystemInfo).platform);
     throw ShareOperationError.make({
       message: `Team "${teamName}" is already configured (remote ${configured.remote}). ${
-        configured.remote === Effect2.pipe(remoteUrl, EffectString.trim)
-          ? `To get its notes, or to finish an init that stopped, run: threadnote share sync --team ${teamName}`
-          : `Remove it first with: threadnote share remove --team ${teamName}`
+        configured.remote !== Effect2.pipe(remoteUrl, EffectString.trim)
+          ? `Remove it first with: threadnote share remove --team ${teamName}`
+          : isCloned
+            ? `To get its notes, or to finish an init that stopped, run: threadnote share sync --team ${teamName}`
+            : `Its clone is missing. Run${shell.inShell} \`threadnote --home ${shell.quote(config.agentContextHome)} share remove --team ${teamName}\`, then this command again.`
       }`,
     });
   }
