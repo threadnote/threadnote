@@ -605,7 +605,8 @@ and unsafe-integer version components. Stable tags follow the same protected-mai
    experiment blocker to investigate; do not weaken the binding. This verifier is deliberately absent from the
    release-publishing workflow.
 
-4. Run the Stage 3 code-graph dogfood gate across three linked worktrees and two MCP hosts. Retain evidence that a
+4. Skip this step while the code graph is off by default and its development is paused. Otherwise, run the Stage 3
+   code-graph dogfood gate across three linked worktrees and two MCP hosts. Retain evidence that a
    blocked writer still permits stale query/node/neighbors/explain discovery, while path and impact remain strict;
    verify shared opaque `cgdq_` tokens, latest-demand convergence, process-kill recovery, and a privacy scan. This gate
    records observations and bounded retry guidance, not unverified latency claims. The release is not ready until the
