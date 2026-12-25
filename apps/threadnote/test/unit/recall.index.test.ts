@@ -23,7 +23,7 @@ import {deriveRecallEligibilityPolicy} from '@threadnote/recall/eligibility';
 import {chunksForRecallCandidates} from '@threadnote/recall/vector-index';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {provideTestLayer} from '../helpers/effect-layer.js';
-import {join, mkdir, mkdtemp, rm, stat, symlink, utimes, writeFile} from '../helpers/effect-filesystem.js';
+import {join, mkdir, mkdtemp, readFile, rm, stat, symlink, utimes, writeFile} from '../helpers/effect-filesystem.js';
 import {runEffect as run} from '../helpers/effect-runtime.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -134,6 +134,10 @@ describe('local recall index', () => {
       ),
       'utf8',
     );
+    // A page of a shared plan is machine data.
+    const planPage = join(activePath, '..', 'portable-plans', 'a1', 'page-0.md');
+    await mkdir(join(planPage, '..'), {recursive: true});
+    await writeFile(planPage, await readFile(activePath, 'utf8'), 'utf8');
 
     const candidates = await run(loadRecallIndex(config(), {includeInactive: false}));
 

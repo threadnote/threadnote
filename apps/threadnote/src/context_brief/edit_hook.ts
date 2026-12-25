@@ -138,10 +138,15 @@ const lookUpEditNotes = Effect.fn('contextBrief.lookUpEditNotes')(function* (
     config,
     EffectArray.map(linked, ({storedAddress}) => storedAddress),
   ).pipe(Effect.orElseSucceed((): readonly MemoryRecord[] => []));
-  const notes = EffectArray.map(linked, ({memory, storedAddress}) => {
+  const described = EffectArray.map(linked, ({memory, storedAddress}) => {
     const record = Option.getOrUndefined(EffectArray.findFirst(records, ({uri}) => uri === storedAddress));
     return {note: describeEditNote(memory, record), record, storedAddress};
   });
+  // Only the first note shows its text, so a note that has no text to show comes last.
+  const notes = [
+    ...EffectArray.filter(described, ({note}) => !note.pointerOnly),
+    ...EffectArray.filter(described, ({note}) => note.pointerOnly === true),
+  ];
   return {
     ...labeled(file),
     complete: isCompleteEditLookup(status, logical, notes),
@@ -368,7 +373,8 @@ export const claimEditNotes = Effect.fn('contextBrief.claimEditNotes')(function*
       }
       const best = notes[0];
       const mark = {address: best.storedAddress, kind: 'full'} as const;
-      const allowed = tool === 'edit' || (yield* shown.countReadFull()) < READ_FULL_NOTES_MAXIMUM;
+      const allowed =
+        !best.note.pointerOnly && (tool === 'edit' || (yield* shown.countReadFull()) < READ_FULL_NOTES_MAXIMUM);
       // A note that could not be read shows no text, so it does not count as the whole note.
       const full = allowed && (best.record !== undefined ? yield* shown.claim(mark, tool) : !(yield* shown.has(mark)));
       const lines = yield* shown.claimLines(

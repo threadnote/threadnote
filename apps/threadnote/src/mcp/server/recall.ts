@@ -175,6 +175,7 @@ import {
   uriSegment,
   withStaleVersionNotice,
 } from './common.js';
+import {nameKey} from '@threadnote/store/resource-segment';
 import {
   type WriteDurableMemoryParams,
   preparePersonalMemoryWrite,
@@ -327,7 +328,7 @@ export function registerCandidateMemoryTools(server: EffectMcpServerAdapter, con
           sourceCommit: normalizeOptionalMetadata(sourceCommit) ?? commonCitationSourceCommit(codeCitations),
           sourceSessionId: normalizeOptionalMetadata(sourceSessionId),
           task: checkedTask.value,
-          topic: normalizeOptionalMetadata(topic) ?? uriSegment(checkedTask.value),
+          topic: normalizeOptionalMetadata(topic) ?? nameKey(checkedTask.value),
           ...(candidatePolicy === 'handoff-only' || unresolvedRisks === undefined
             ? {}
             : {unresolvedRisks: normalizeStringOrStrings(unresolvedRisks)}),

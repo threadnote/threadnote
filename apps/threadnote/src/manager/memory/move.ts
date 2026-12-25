@@ -88,6 +88,7 @@ export const moveManagerSharedMemoryWithinTeam = Effect.fn('manager.moveSharedMe
   config: RuntimeConfig,
   sourceUri: string,
   targetUri: string,
+  target: Pick<ManagerMemoryMoveTarget, 'project' | 'topic'>,
   expectedSourceContent: string,
   teamName: string,
 ) {
@@ -104,7 +105,7 @@ export const moveManagerSharedMemoryWithinTeam = Effect.fn('manager.moveSharedMe
         'while its move was being prepared',
       );
       yield* validateArchivable(source);
-      const content = yield* prepareSharedMoveContent(config, targetUri, source);
+      const content = yield* prepareSharedMoveContent(config, targetUri, target, source);
       const team = yield* resolveWritableTeam(config, teamName, 'move memories');
       const sourceRelativePath = resourceUriToWorktreeRelative(config, sourceUri, team.name);
       const targetRelativePath = resourceUriToWorktreeRelative(config, targetUri, team.name);
@@ -373,6 +374,8 @@ const validateArchivable = Effect.fn('manager.validateMoveSource')(function* (so
 const prepareSharedMoveContent = Effect.fn('manager.prepareSharedMoveContent')(function* (
   config: RuntimeConfig,
   targetUri: string,
+  // The address has only a short form of the names, so the header gets the names of the request.
+  {project, topic}: Pick<ManagerMemoryMoveTarget, 'project' | 'topic'>,
   source: MemoryRecord,
 ) {
   const address = sharedMemoryUriParts(config, targetUri);
@@ -382,8 +385,8 @@ const prepareSharedMoveContent = Effect.fn('manager.prepareSharedMoveContent')(f
   const metadata: MemoryMetadata = {
     ...source.metadata,
     kind: 'durable',
-    project: address.project,
-    topic: address.topic,
+    project,
+    topic,
     visibility: 'shared',
   };
   const citationBlocker = memoryCodeCitationSharingBlocker(metadata);

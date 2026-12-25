@@ -328,12 +328,18 @@ describe('remember shared replacement', () => {
       for (const [name, spelling, other] of [
         ['Dependency', 'dependency', 'other'],
         ['Departures', 'departures', 'dependency'],
+        ['Dependency+', 'dependency', 'other'],
         ['План', 'план', 'тема'],
       ] as const) {
         yield* store(name);
         for (const topic of [name, spelling, undefined])
           expect((yield* write(topic)).structuredContent).toMatchObject({unchanged: true});
-        expect((yield* write(other)).structuredContent).toMatchObject({failureCode: 'memory-conflict'});
+        const refused = yield* write(other);
+        // The address is the one of the topic `dependency`, but it holds another note.
+        if (other === 'dependency') {
+          expect(refused.isError).toBe(true);
+          expect(JSON.stringify(refused.content)).toContain('Departures');
+        } else expect(refused.structuredContent).toMatchObject({failureCode: 'memory-conflict'});
       }
       expect(vi.mocked(utils.runCommand)).not.toHaveBeenCalled();
     }),

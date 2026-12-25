@@ -64,6 +64,7 @@ import {
 import {assertWorkflowArtifactIdentity} from './artifact_validation.js';
 import {reconcileWorkflowCitationEnrichment} from './citation_recovery.js';
 import {workflowOwnedArtifacts} from './journal_validation.js';
+import {plainNoteFileName} from '@threadnote/store/resource-segment';
 import {allocateWorkflowArtifactName, workflowArtifactTopic, workflowArchiveUri} from './naming.js';
 import {
   portableKey,
@@ -717,6 +718,8 @@ const prepareWorkflowOperationWithCapture = Effect.fn('workflowMemory.prepareOpe
     };
     const prepared = yield* preparePersonalMemoryWrite(config, {
       bodyText: body,
+      // The topic of an artifact is unique by itself, and the journal checks this name.
+      fileName: plainNoteFileName(metadata.topic!),
       metadata,
       replaceUri: sourceUri,
       expectedReplaceContent: before,

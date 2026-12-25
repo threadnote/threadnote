@@ -3,6 +3,7 @@ import {Array as EffectArray} from 'effect';
 import * as yaml from 'js-yaml';
 import {Console, DateTime, Effect, FileSystem, Path, Result, Schema} from 'effect';
 import {withMemoryUriLocks} from '@threadnote/memory/lock';
+import {noteFileName} from '@threadnote/store/resource-segment';
 import {ResourceStore} from '@threadnote/store/resource-store';
 import {readSeedManifest, uriSegment} from '@threadnote/workspace/manifest';
 import {parseMemoryDocument, type MemoryRecord} from '@threadnote/memory/hygiene';
@@ -594,9 +595,14 @@ const projectNameMigrationCandidates = Effect.fn('memory.projectNameMigrationCan
         continue;
       }
       const destinationContent = formatMemoryDocument(record.headerTitle, metadata, record.body);
+      const {kind, project, topic} = record.metadata;
+      const filename =
+        topic !== undefined && entry === noteFileName({kind, project, topic})
+          ? noteFileName({kind, project: context.newProject, topic})
+          : entry;
       const destination = yield* projectNameMigrationDestination(
         destinationDirectory,
-        entry,
+        filename,
         destinationContent,
         context.oldSegment,
       );
@@ -1026,7 +1032,10 @@ function lifecycleMigrationUri(config: RuntimeConfig, metadata: MemoryMetadata, 
   return `${memoryDirectoryUri(config, metadata)}/legacy-${Effect2.pipe(hash, EffectString.slice(0, 16))}.md`;
 }
 
-export function memoryDirectoryUri(config: RuntimeConfig, metadata: MemoryMetadata): string {
+export function memoryDirectoryUri(
+  config: Pick<RuntimeConfig, 'user'>,
+  metadata: Pick<MemoryMetadata, 'kind' | 'project' | 'status'>,
+): string {
   const baseUri = `threadnote://user/${uriSegment(config.user)}/memories`;
   const projectSegment = uriSegment(metadata.project ?? 'general');
   switch (metadata.kind) {

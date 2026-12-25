@@ -18,7 +18,7 @@ import {Array as EffectArray} from 'effect';
 import {memoryCodeCitationContentSharingBlocker} from '@threadnote/memory/code/citation-policy';
 import {assertImportedMemoryAssociation, validateImportedMemory} from './pack_validation.js';
 import {normalizeReferenceUris} from '@threadnote/memory/references';
-import {resolveMemoryProject} from './project_default.js';
+import {olderNoteWithoutProject, resolveMemoryProject} from './project_default.js';
 import {Console, DateTime, Effect, FileSystem, Option, Path, Result, Schema} from 'effect';
 import {
   expandWeakRecallQueryEffect,
@@ -85,7 +85,9 @@ import {
   assertCurrentReplacementRawContent,
   assertCurrentReplacementWritable,
   assertPersonalMemoryDestinationWritable,
+  replacementRefusal,
 } from './destination_guard.js';
+import {memoryUriFor, topicOfReplacement} from './note_address.js';
 import {MEMORY_SCHEMA_VERSION} from '@threadnote/memory/code/citation';
 import {
   memoryCodeCitationSharingBlocker,
@@ -124,7 +126,6 @@ import {
   normalizeOptionalMetadata,
   readTextIfExists,
   removeResourceWithRetry,
-  resourceExists,
   resourceStoreLocation,
 } from './migrations.js';
 import {
@@ -179,7 +180,6 @@ import {
   resolveWorkspaceComponentContext,
   resolveWorkspaceBranch,
   safeTimestamp,
-  sha256,
   trimTrailingSlash,
 } from '../utils.js';
 import {gitTouchedFiles, HANDOFF_SUBMODULES, handoffGit} from '../hook_git.js';
@@ -312,14 +312,14 @@ export const runRemember = Effect.fn('runRemember')(function* (config: RuntimeCo
     kind: options.kind ?? 'durable',
     ...('keywords' in keywordPlan ? {keywords: keywordPlan.keywords} : {}),
     memoryId,
-    project: yield* resolveMemoryProject(options),
+    project: yield* resolveMemoryProject({...options, replaced: replaced?.metadata}),
     relations: authoredRelations.relations,
     schemaVersion: MEMORY_SCHEMA_VERSION,
     sourceAgentClient: options.sourceAgentClient ?? 'cli',
     ...(citationSourceCommit === undefined ? {} : {sourceCommit: citationSourceCommit, sourceObservedAt: timestamp}),
     status: memoryStatus,
     timestamp,
-    topic: normalizeOptionalMetadata(options.topic),
+    topic: topicOfReplacement(replaced, normalizeOptionalMetadata(options.topic)),
     updatedAt: timestamp,
     visibility: replaceUri && isInSharedNamespace(config, replaceUri) ? 'shared' : 'personal',
     // Replacement updates preserve the memory's established engineering
@@ -327,6 +327,8 @@ export const runRemember = Effect.fn('runRemember')(function* (config: RuntimeCo
     // to silently migrate an existing repo-wide/package-local contract.
     workspaceScope: replaced ? replaced.metadata.workspaceScope : workspaceComponent?.scope,
   };
+  const refusal = yield* replacementRefusal(config, replaced, baseMetadata, options);
+  if (refusal !== undefined) return yield* MemoryOperationError.make({message: refusal});
   const metadata =
     options.dryRun === true || sharedTarget || !shouldEnrichForKeywordPlan(keywordPlan)
       ? baseMetadata
@@ -343,6 +345,7 @@ export const runRemember = Effect.fn('runRemember')(function* (config: RuntimeCo
         );
   const memoryUri = yield* storeMemory(config, {
     bodyText: Effect2.pipe(text, EffectString.trim),
+    callerCwd: options.callerCwd,
     deferredCodeAnchor: citationCapture.deferred,
     dryRun: options.dryRun === true,
     expectedReplaceContent: replaced?.content,
@@ -352,6 +355,10 @@ export const runRemember = Effect.fn('runRemember')(function* (config: RuntimeCo
     replaceUri,
     title: 'MEMORY',
   });
+  if (options.dryRun !== true) {
+    const older = yield* olderNoteWithoutProject(config, metadata, {...options, replaceUri});
+    if (older !== undefined) yield* Console.log(older.text);
+  }
   yield* logCitationOrigin(citationCapture);
   if (citationCapture.deferred && options.dryRun !== true) {
     yield* Console.log(deferredCodeAnchorStoredMessage(memoryUri, citationCapture.deferred));
@@ -1201,13 +1208,16 @@ export const runHandoff = Effect.fn('runHandoff')(function* (config: RuntimeConf
   const replacement = options.replace ? yield* resolveAuthoredReplacementTarget(config, options.replace) : undefined;
   const {canonicalUri: replaceUri, record: replaced} = replacement ?? {};
   if (replaced) yield* attemptSync(() => assertMemoryDocumentSchemaWritable(replaced.content));
-  const {bodyText, metadata: baseMetadata} = yield* buildHandoff(options, replacement?.memoryId);
+  const callerCwd = yield* getInvocationCwd();
+  const {bodyText, metadata: baseMetadata} = yield* buildHandoff(options, replacement);
   const sharedTarget = replaceUri !== undefined && isInSharedNamespace(config, replaceUri);
+  const refusal = yield* replacementRefusal(config, replaced, baseMetadata, {callerCwd, project: options.project});
+  if (refusal !== undefined) return yield* MemoryOperationError.make({message: refusal});
   const keywordPlan = yield* attemptSync(() =>
     resolveReplaceKeywordPlan({...options, kind: 'handoff' as const}, replaced, sharedTarget),
   );
   const citationCapture = yield* captureMemoryCodeCitationsForWrite(config, {
-    callerCwd: yield* getInvocationCwd(),
+    callerCwd,
     project: options.project,
     defer: yield* attemptSync(() => resolveCliCodeCitationDeferPolicy(options, !sharedTarget)),
     refs: options.codeRefs,
@@ -1235,6 +1245,7 @@ export const runHandoff = Effect.fn('runHandoff')(function* (config: RuntimeConf
         );
   const memoryUri = yield* storeMemory(config, {
     bodyText,
+    callerCwd,
     deferredCodeAnchor: citationCapture.deferred,
     dryRun: options.dryRun === true,
     expectedReplaceContent: replaced?.content,
@@ -1590,7 +1601,7 @@ export const storeMemory = Effect.fn('storeMemory')(function* (config: RuntimeCo
     return yield* MemoryOperationError.make({message: 'Invalid consolidation archive identity.'});
   const memoryUri = options.consolidationArchiveKey
     ? `${memoryDirectoryUri(config, candidateMetadata)}/consolidation-${options.consolidationArchiveKey}.md`
-    : yield* memoryUriFor(config, candidateMemory, candidateMetadata);
+    : yield* memoryUriFor(config, candidateMemory, candidateMetadata, replaceUri);
   const isInPlaceUpdate = replaceUri !== undefined && replaceUri === memoryUri;
   const finalMetadata: MemoryMetadata = isInPlaceUpdate
     ? {...options.metadata, supersedes: undefined}
@@ -1598,12 +1609,12 @@ export const storeMemory = Effect.fn('storeMemory')(function* (config: RuntimeCo
   const memory = isInPlaceUpdate
     ? formatMemoryDocument(options.title, finalMetadata, options.bodyText)
     : candidateMemory;
+  const writeModeOf = (destination: MemoryRecord | undefined) =>
+    options.createOnly || options.consolidationArchiveKey || destination === undefined ? 'create' : 'replace';
   if (options.dryRun) {
-    yield* assertPersonalMemoryDestinationWritable(config, memoryUri, replaceUri);
-    const writeMode =
-      options.createOnly || options.consolidationArchiveKey
-        ? 'create'
-        : yield* memoryWriteMode(ov, config, memoryUri, finalMetadata);
+    const writeMode = writeModeOf(
+      yield* assertPersonalMemoryDestinationWritable(config, memoryUri, replaceUri, finalMetadata, options.callerCwd),
+    );
     yield* Console.log(memory);
     yield* Console.log(`\nWould ${writeMode} native resource: ${memoryUri}`);
     if (replaceUri && !isInPlaceUpdate) {
@@ -1632,7 +1643,13 @@ export const storeMemory = Effect.fn('storeMemory')(function* (config: RuntimeCo
         return;
       }
     }
-    const destination = yield* assertPersonalMemoryDestinationWritable(config, memoryUri, replaceUri);
+    const destination = yield* assertPersonalMemoryDestinationWritable(
+      config,
+      memoryUri,
+      replaceUri,
+      finalMetadata,
+      options.callerCwd,
+    );
     yield* verifyAuthoredMemoryRelationTargetIdentities(config, options.expectedSourceContent ?? []);
     if (replaceUri) {
       if (options.expectedReplaceRawContent !== undefined) {
@@ -1652,10 +1669,7 @@ export const storeMemory = Effect.fn('storeMemory')(function* (config: RuntimeCo
     }
     const relocationSourceContent =
       replaceUri && !isInPlaceUpdate ? yield* store.read(resourceStoreLocation(config), replaceUri) : undefined;
-    const writeMode =
-      options.createOnly || options.consolidationArchiveKey
-        ? 'create'
-        : yield* memoryWriteMode(ov, config, memoryUri, finalMetadata);
+    const writeMode = writeModeOf(destination);
     yield* ensureMemoryDirectory(ov, config, memoryDirectoryUri(config, finalMetadata));
     const stagedDeferredCodeAnchor = options.deferredCodeAnchor
       ? yield* stageDeferredCodeAnchorIntent(config, {
@@ -1888,34 +1902,10 @@ function exactMemoryScopes(config: RuntimeConfig, includeArchived: boolean, quer
   });
 }
 
-const memoryUriFor = Effect.fn('memory.memoryUriFor')(function* (
-  config: RuntimeConfig,
-  memory: string,
-  metadata: MemoryMetadata,
+const buildHandoff = Effect.fn('memory.buildHandoff')(function* (
+  options: HandoffOptions,
+  {memoryId, record: replaced}: {readonly memoryId?: string; readonly record?: MemoryRecord} = {},
 ) {
-  const filename = shouldUseStableMemoryUri(metadata)
-    ? `${uriSegment(metadata.topic ?? 'current')}.md`
-    : `threadnote-${safeTimestamp()}-${Effect2.pipe(yield* sha256(memory), EffectString.slice(0, 12))}.md`;
-  return `${memoryDirectoryUri(config, metadata)}/${filename}`;
-});
-
-function shouldUseStableMemoryUri(metadata: MemoryMetadata): boolean {
-  return metadata.status === 'active' && metadata.topic !== undefined && metadata.kind !== 'smoke';
-}
-
-const memoryWriteMode = Effect.fn('memory.memoryWriteMode')(function* (
-  _ov: string,
-  config: RuntimeConfig,
-  memoryUri: string,
-  metadata: MemoryMetadata,
-) {
-  if (!shouldUseStableMemoryUri(metadata)) {
-    return 'create';
-  }
-  return (yield* resourceExists(NATIVE_RESOURCE_BACKEND, config, memoryUri)) ? 'replace' : 'create';
-});
-
-const buildHandoff = Effect.fn('memory.buildHandoff')(function* (options: HandoffOptions, existingMemoryId?: string) {
   const path = yield* Path.Path;
   const crypto = yield* SecureRandom.SecureRandom;
   const repoRoot = (yield* gitValue(['rev-parse', '--show-toplevel'])) ?? (yield* getInvocationCwd());
@@ -1929,8 +1919,8 @@ const buildHandoff = Effect.fn('memory.buildHandoff')(function* (options: Handof
   const workspaceComponent = yield* resolveWorkspaceComponentContext({includeProcessCwd: true});
   const metadata: MemoryMetadata = {
     kind: 'handoff',
-    memoryId: existingMemoryId ?? `tn_${Effect2.pipe(yield* crypto.uuidV4(), EffectString.replaceAll('-', ''))}`,
-    project: normalizeOptionalMetadata(options.project) ?? repoName,
+    memoryId: memoryId ?? `tn_${Effect2.pipe(yield* crypto.uuidV4(), EffectString.replaceAll('-', ''))}`,
+    project: (yield* resolveMemoryProject({...options, kind: 'handoff', replaced: replaced?.metadata})) ?? repoName,
     references: normalizeReferenceUris(options.references),
     sourceAgentClient: options.sourceAgentClient ?? 'cli',
     schemaVersion: MEMORY_SCHEMA_VERSION,
@@ -1939,7 +1929,7 @@ const buildHandoff = Effect.fn('memory.buildHandoff')(function* (options: Handof
     sourceObservedAt: DateTime.formatIso(yield* DateTime.now),
     status: 'active',
     timestamp: DateTime.formatIso(yield* DateTime.now),
-    topic: handoffTopicForBranch(topicBranch, {timestamped: options.timestamped, topic: options.topic}),
+    topic: topicOfReplacement(replaced, handoffTopicForBranch(topicBranch, options)),
     workspaceScope: workspaceComponent?.scope,
   };
   // Caller-supplied review-state snapshot (pr/issue/ci). Threadnote has no
