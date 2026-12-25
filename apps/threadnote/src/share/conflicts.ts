@@ -959,6 +959,26 @@ const backupShareConflict = Effect.fn('share.backupShareConflict')(function* (
   return backupDir;
 });
 
+/** Keeps the old text of a file that an accepted rewrite of the remote removes. Returns its folder. */
+export const backUpRewrittenFile = Effect.fn('share.backUpRewrittenFile')(function* (
+  config: ShareRuntime,
+  team: string,
+  relativePath: string,
+  content: string,
+) {
+  const directory = yield* pathJoin(
+    config.agentContextHome,
+    'share',
+    'conflict-backups',
+    safeTimestamp(),
+    team,
+    ...EffectString.split('/')(relativePath),
+  );
+  yield* mkdir(directory, {recursive: true});
+  yield* writeFile(yield* pathJoin(directory, 'previous.md'), content, 'utf8');
+  return directory;
+});
+
 const clearPendingShareConflict = Effect.fn('share.clearPendingShareConflict')(function* (
   config: ShareRuntime,
   teamName: string,

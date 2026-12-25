@@ -662,9 +662,10 @@ describe('share sync after the remote history was rewritten', () => {
         expect(yield* failureOf(sync())).toMatch(new RegExp(`does not have.*${lost}.*removed nothing`, 'u'));
         expect(yield* gitIn(worktree, 'rev-parse', 'HEAD')).toBe(head);
         expect(yield* stored(lost)).toContain('After.');
-        expect(yield* sync({acceptRewrite: true})).toContain(
-          `does not have 1 memory file(s), so this sync removes them here: ${lost}.`,
-        );
+        const accepted = yield* sync({acceptRewrite: true});
+        expect(accepted).toContain(`does not have 1 memory file(s), so this sync removes them here: ${lost}.`);
+        const [, backup = ''] = /Kept a copy of \S+ in (.+)\.$/mu.exec(accepted) ?? [];
+        expect(yield* (yield* FileSystem.FileSystem).readFileString(join(backup, 'previous.md'))).toContain('After.');
         expect(yield* stored(lost)).toBeUndefined();
         expect(yield* shareSyncDoctorChecks(config)).toEqual([]);
       }),
@@ -684,6 +685,19 @@ describe('share sync after the remote history was rewritten', () => {
       yield* fs.rename(`${remote}.away`, remote);
       yield* sync();
       expect(yield* automaticSync).toEqual([]);
+    }),
+  );
+
+  rewriteTest('the automatic sync says that a local commit waits', ({config, sync, worktree}) =>
+    Effect.gen(function* () {
+      yield* commitIn(worktree, 'waits', {[noteFile('waiting-note')]: note('waiting-note', 'Waits.')});
+      clearAutoShareStateForTest();
+      yield* syncSharedReposBeforeAgentReadEffect(config);
+      expect(yield* shareSyncNoticesForCli(config)).toEqual([expect.stringContaining('has local commits ahead')]);
+      yield* sync();
+      clearAutoShareStateForTest();
+      yield* syncSharedReposBeforeAgentReadEffect(config);
+      expect(yield* shareSyncDoctorChecks(config)).toEqual([]);
     }),
   );
 

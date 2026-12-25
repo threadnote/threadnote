@@ -378,7 +378,7 @@ const refuseLoss = Effect.fn('share.refuseLoss')(function* (
           : canRestore
             ? `If it was a mistake, this command brings them back for the team: \`git -C ${shellQuote(worktree)} push ${DEFAULT_GIT_REMOTE_NAME} ${tip}:${shellQuote(`refs/heads/${remoteBranch}`)}\`.`
             : `If it was a mistake, restore them on the remote. This clone still has the old commits: ${EffectArray.join(EffectArray.take(oldTips, 3), ', ')}.`,
-        `If the files must go, run \`threadnote share sync --team ${name} --accept-rewrite\`. It removes them here, and also the old commits.`,
+        `If the files must go, run \`threadnote share sync --team ${name} --accept-rewrite\`. It removes them here, and also the old commits.${canBePurge ? '' : ' It keeps a copy of the files in share/conflict-backups of your Threadnote home.'}`,
       ],
       '\n',
     ),
@@ -526,6 +526,8 @@ export const prepareShareReplay = Effect.fn('share.prepareReplay')(function* <E,
     readonly message: string;
     /** The user accepts a rewrite without a purge record that loses files of the team. */
     readonly acceptRewrite: boolean;
+    /** Keeps the text of a file that an accepted rewrite removes. Returns its folder. */
+    readonly backUp: (relativePath: string, content: string) => Effect.Effect<string, E, R>;
     readonly persist: (changes: readonly ChangedFile[]) => Effect.Effect<void, E, R>;
     readonly report: (line: string) => Effect.Effect<void>;
   },
@@ -562,8 +564,9 @@ export const prepareShareReplay = Effect.fn('share.prepareReplay')(function* <E,
       yield* recordedPurges(worktree, [history.base]),
       yield* recordedPurges(worktree, [upstream, `^${history.base}`]),
     );
-  const unexplained = lost.length > 0 && !options.acceptRewrite && !isPurge;
-  const canBePurge = unexplained && (yield* lacksPurgeRecord(worktree, history, readable));
+  const noRecord = lost.length > 0 && !isPurge;
+  const unexplained = noRecord && !options.acceptRewrite;
+  const canBePurge = noRecord && (yield* lacksPurgeRecord(worktree, history, readable));
   if (unexplained && history.rewritten) return yield* refuseLoss(team, history, lost, canBePurge);
   // Files that only an earlier fetch brought were never in the store, so nothing stops. Their commits stay in the clone.
   const keepsOld = unexplained && !replays && !canBePurge;
@@ -653,6 +656,18 @@ export const prepareShareReplay = Effect.fn('share.prepareReplay')(function* <E,
     ),
   );
   yield* recordRewrittenPaths(clone, changes);
+  // A text that can be purged gets no backup.
+  if (noRecord && !canBePurge)
+    for (const relativePath of lost) {
+      // The remote can have had more than one old position, and one of them has the file.
+      const texts = yield* Effect.forEach(history.oldTips, tip =>
+        Effect.option(gitRequired(worktree, ['cat-file', 'blob', `${tip}:${relativePath}`])),
+      );
+      for (const text of EffectArray.take(EffectArray.getSomes(texts), 1))
+        yield* options.report(
+          `Kept a copy of ${shownPath(relativePath)} in ${yield* options.backUp(relativePath, text)}.`,
+        );
+    }
   yield* options.persist(changes);
   if (history.rewritten) {
     yield* options.report(

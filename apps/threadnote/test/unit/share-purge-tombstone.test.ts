@@ -6,7 +6,6 @@ import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {
   decodeSharePurgeTombstones,
   encodeSharePurgeTombstones,
-  isSharePurgedContentHash,
   isSharePurgedText,
   MAX_SHARE_PURGE_TOMBSTONE_BYTES,
   matchSharePurgeTombstone,
@@ -83,13 +82,14 @@ describe('share purge tombstones', () => {
     const entries = [tombstone(['one'], 5)];
     const again = sharePurgedVersion(uri('durable/projects/demo/other.md'), memory('one', '2026-02-02T00:00:00.000Z'));
     expect(again.fileDigest).not.toBe(entries[0]?.versions[0]?.fileDigest);
-    expect(isSharePurgedContentHash(entries, again.contentHash ?? '')).toBe(true);
-    expect(isSharePurgedContentHash(entries, version('other').contentHash ?? '')).toBe(false);
+    expect(again.contentHash).toBe(entries[0]?.versions[0]?.contentHash);
     // Another status changes the caller content, but not the text.
     const superseded = EffectString.replace('status: active', 'status: superseded')(memory('one'));
-    expect(isSharePurgedContentHash(entries, sharePurgedVersion(uri(PATH), superseded).contentHash ?? '')).toBe(false);
+    expect(sharePurgedVersion(uri(PATH), superseded).contentHash).not.toBe(again.contentHash);
     expect(isSharePurgedText(entries, uri(PATH), superseded)).toBe(true);
     expect(isSharePurgedText(entries, uri(PATH), memory('other'))).toBe(false);
+    // A file that is no memory, with Windows line ends.
+    expect(isSharePurgedText([tombstone(['one\n\ntwo'], 5)], uri(PATH), 'one\r\n\r\ntwo\r\n')).toBe(true);
     expect(
       isSharePurgedText([tombstone([''], 5)], uri(PATH), EffectString.replace('active', 'archived')(memory(''))),
     ).toBe(false);

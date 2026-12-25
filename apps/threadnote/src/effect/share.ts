@@ -38,8 +38,9 @@ import {
   sharedUriFor,
   syncSharedReposBeforeAgentRead as syncSharedReposBeforeAgentReadEffect,
 } from '../share/index.js';
-import {NATIVE_RESOURCE_BACKEND, resourceExists, ShareOperationError} from '../share/core.js';
+import {NATIVE_RESOURCE_BACKEND, resourceExists, sharedTeamNameForUri, ShareOperationError} from '../share/core.js';
 import {isSharePushFailure} from '../share/git.js';
+import {assertNotPurged} from '../share/purge_tombstone.js';
 import type {
   ShareConflictOptions,
   ShareConflictResolveOptions,
@@ -125,6 +126,33 @@ export const runShareConflictResolve = (
   options: ShareConflictResolveOptions,
 ) =>
   withShareConflictMutationLocks(config, reference, options, runShareConflictResolveEffect(config, reference, options));
+/** Names the push that failed and the last step in a later failure. */
+const afterFailedPush = (failure: Error, lastStep?: string) =>
+  Effect.mapError((error: unknown) =>
+    ShareOperationError.make({
+      message: EffectArray.join(
+        [
+          ...new Set([failure.message, error instanceof Error ? error.message : String(error)]),
+          ...(lastStep === undefined ? [] : [lastStep]),
+        ],
+        '\n',
+      ),
+    }),
+  );
+/**
+ * After a shared write whose push failed, for example because the remote has newer commits: one sync follows the remote
+ * and pushes the commit that waits. The caller holds the lock of the shared repositories, and no lock of a memory.
+ */
+const syncAfterFailedPush = Effect.fn('share.syncAfterFailedPush')(function* <E>(
+  config: ShareRuntime,
+  team: string,
+  failure: E,
+  lastStep?: string,
+) {
+  if (!isSharePushFailure(failure)) return yield* Effect.fail(failure);
+  yield* runShareSyncEffect(config, {autoCommit: false, team}).pipe(afterFailedPush(failure, lastStep));
+  return afterFailedPush(failure, lastStep);
+});
 /**
  * Runs a publish. When its push fails, for example because the remote has newer commits, one sync follows the remote and
  * pushes the commit, and a second run finishes the publish. The caller holds the lock of the shared repositories.
@@ -141,26 +169,43 @@ export const publishFollowingRemote = <A, E, R>(
   options.publish.pipe(
     Effect.catch(failure =>
       Effect.gen(function* () {
-        if (!isSharePushFailure(failure)) return yield* Effect.fail(failure);
         const {publish, sourceUri, targetUri, team} = options;
-        const nameLastStep = Effect.mapError((error: unknown) =>
-          ShareOperationError.make({
-            message: EffectArray.join(
-              [
-                ...new Set([failure.message, error instanceof Error ? error.message : String(error)]),
-                `After a good sync, publish the memory again, so that your personal copy goes away: \`threadnote share publish ${sourceUri} --team ${team}\`.`,
-              ],
-              '\n',
-            ),
-          }),
+        const nameLastStep = yield* syncAfterFailedPush(
+          config,
+          team,
+          failure,
+          `After a good sync, publish the memory again, so that your personal copy goes away: \`threadnote share publish ${sourceUri} --team ${team}\`.`,
         );
-        yield* runShareSyncEffect(config, {autoCommit: false, team}).pipe(nameLastStep);
         // A second publish would bring back a memory that the team purged.
         if (!(yield* resourceExists(NATIVE_RESOURCE_BACKEND, config, targetUri)))
           return yield* ShareOperationError.make({
             message: `The team purged this text, or deleted ${targetUri}, so Threadnote did not publish it. Your personal copy ${sourceUri} stays.`,
           });
         return yield* publish.pipe(nameLastStep);
+      }),
+    ),
+  );
+/**
+ * Runs a replace of a shared memory. When its push fails, one sync follows the remote, merges the edit and pushes it; the
+ * result is then undefined. The caller holds the lock of the shared repositories.
+ */
+export const replaceFollowingRemote = <A, E, R>(
+  config: ShareRuntime,
+  options: {readonly memory: string; readonly replace: Effect.Effect<A, E, R>; readonly uri: string},
+) =>
+  options.replace.pipe(
+    Effect.catch(failure =>
+      Effect.gen(function* () {
+        const {memory, uri} = options;
+        const team = yield* resolveTeamEffect(config, sharedTeamNameForUri(config, uri));
+        yield* syncAfterFailedPush(config, team.name, failure);
+        // The sync drops a text that the team purged, and it can find that the team deleted the memory.
+        yield* assertNotPurged(team.config.worktree, {content: memory, uri});
+        if (!(yield* resourceExists(NATIVE_RESOURCE_BACKEND, config, uri)))
+          return yield* ShareOperationError.make({
+            message: `The team purged or deleted ${uri}, so Threadnote did not update it.`,
+          });
+        return undefined;
       }),
     ),
   );
@@ -216,7 +261,23 @@ export const runShareUnpublish = Effect.fn('share.unpublish')(function* (
       const targetUri = personalUriFor(config, sourceUri, team.name);
       const fs = yield* FileSystem.FileSystem;
       const resolvedUnpublish = runShareUnpublishEffect(config, sourceUri, {...options, team: team.name});
-      return yield* withMemoryUriLocks(fs, config.agentContextHome, [sourceUri, targetUri], resolvedUnpublish);
+      const lockedUnpublish = withMemoryUriLocks(
+        fs,
+        config.agentContextHome,
+        [sourceUri, targetUri],
+        resolvedUnpublish,
+      );
+      return yield* lockedUnpublish.pipe(
+        Effect.catch(failure =>
+          Effect.gen(function* () {
+            const nameLastStep = yield* syncAfterFailedPush(config, team.name, failure);
+            // The second run finishes the unpublish: the shared memory is still in the store, or the sync removed it.
+            if (yield* resourceExists(NATIVE_RESOURCE_BACKEND, config, sourceUri))
+              return yield* lockedUnpublish.pipe(nameLastStep);
+            yield* Console.log(`Unpublished ${sourceUri} -> ${targetUri}`);
+          }),
+        ),
+      );
     }),
   );
 });

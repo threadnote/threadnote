@@ -99,9 +99,14 @@ export const runShareInit = Effect.fn('share.runShareInit')(function* (
   const dryRun = options.dryRun === true;
   const teamName = normalizeTeamName(options.team);
   const teamsFile = yield* readTeamsFile(config);
-  if (teamsFile.teams[teamName]) {
+  const configured = teamsFile.teams[teamName];
+  if (configured) {
     throw ShareOperationError.make({
-      message: `Team "${teamName}" is already configured (remote ${teamsFile.teams[teamName].remote}). Remove it first with: threadnote share remove --team ${teamName}`,
+      message: `Team "${teamName}" is already configured (remote ${configured.remote}). ${
+        configured.remote === Effect2.pipe(remoteUrl, EffectString.trim)
+          ? `To get its notes, or to finish an init that stopped, run: threadnote share sync --team ${teamName}`
+          : `Remove it first with: threadnote share remove --team ${teamName}`
+      }`,
     });
   }
   const worktree = yield* teamWorktreePath(config, teamName);

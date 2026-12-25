@@ -54,7 +54,8 @@ export const sharePurgeFileDigest = (content: string | Uint8Array) =>
   sha256HexSync(typeof content === 'string' ? new TextEncoder().encode(content) : content);
 
 const bodyHash = (body: string) => {
-  const text = EffectString.trim(body);
+  // The parser changes Windows line ends too.
+  const text = EffectString.replaceAll('\r\n', '\n')(EffectString.trim(body));
   return text === '' ? {} : {bodyHash: sha256HexSync(`threadnote-share-purge-body-v1\0${text}`)};
 };
 
@@ -149,10 +150,6 @@ export const matchSharePurgeTombstone = (
   return EffectArray.some(entry.versions, version => version.fileDigest === digest) ? entry : undefined;
 };
 
-/** True when a caller content hash is the one of any purged version of the share, whatever path it had. */
-export const isSharePurgedContentHash = (entries: readonly SharePurgeTombstone[], contentHash: string) =>
-  EffectArray.some(entries, entry => EffectArray.some(entry.versions, version => version.contentHash === contentHash));
-
 /** True when a version has the bytes or the text of one of these purged versions. */
 export const isPurgedVersion = (versions: readonly SharePurgedVersion[], version: SharePurgedVersion) =>
   EffectArray.some(
@@ -169,6 +166,7 @@ export const isSharePurgedText = (
   uri: string,
   content: string | Uint8Array,
 ) => {
+  if (entries.length === 0) return false;
   const version = sharePurgedVersion(uri, content);
   return EffectArray.some(entries, entry => isPurgedVersion(entry.versions, version));
 };
