@@ -1,0 +1,120 @@
+diff --git a/apps/threadnote/src/share/core.ts b/apps/threadnote/src/share/core.ts
+index 8d5762f..444e48c 100644
+--- a/apps/threadnote/src/share/core.ts
++++ b/apps/threadnote/src/share/core.ts
+@@ -47,6 +47,7 @@ import {
+   readFileIfExists,
+   runCommand,
+ } from '../utils.js';
++import {errorCause} from '../semantic/git_index_digest.js';
+ import * as EffectRecord from 'effect/Record';
+ import * as EffectString from 'effect/String';
+ import * as Effect2 from 'effect';
+@@ -889,8 +890,15 @@ export function resourceUriToWorktreeRelative(config: ShareRuntime, uri: string,
+ }
+ 
+ const isRegularFileNoSymlink = Effect.fn('share.isRegularFileNoSymlink')(function* (path: string) {
+-  const stat = yield* lstat(path).pipe(Effect.option);
+-  return Option.isSome(stat) && stat.value.isFile();
++  const fs = yield* FileSystem.FileSystem;
++  return yield* fs.lstat(path).pipe(
++    Effect.map(info => info.type === 'File'),
++    // Callers delete the memory of an absent file, so an unreadable one must fail.
++    Effect.catchIf(
++      error => error.reason._tag === 'NotFound' || errorCause(error) === 'ENOTDIR',
++      () => Effect.succeed(false),
++    ),
++  );
+ });
+ 
+ /**
+diff --git a/apps/threadnote/test/unit/share.changes.test.ts b/apps/threadnote/test/unit/share.changes.test.ts
+index aa33fdc..392228c 100644
+--- a/apps/threadnote/test/unit/share.changes.test.ts
++++ b/apps/threadnote/test/unit/share.changes.test.ts
+@@ -1,3 +1,5 @@
++import * as BunServices from '@effect/platform-bun/BunServices';
++import {it as effectIt} from '@effect/vitest';
+ import {Array as EffectArray, Option as EffectOption} from 'effect';
+ import {mkdir, mkdtemp, rm, symlink, writeFile} from '@threadnote/testing/node-fs-promises';
+ import {tmpdir} from '@threadnote/testing/node-os';
+@@ -8,6 +10,7 @@ import {changesAtHead} from '@threadnote/threadnote/share/rewritten_history';
+ import {listChangedFiles, mergeChanges} from '@threadnote/threadnote/share/index';
+ import type {ChangedFile} from '@threadnote/threadnote/share/index';
+ import {runCommand as runCommandEffect} from '@threadnote/threadnote/utils';
++import {provideTestLayer} from '../helpers/effect-layer.js';
+ import {runEffect} from '../helpers/effect-runtime.js';
+ import * as EffectString from 'effect/String';
+ import * as Effect from 'effect';
+@@ -25,25 +28,53 @@ const GIT_ENV_KEYS = [
+   'GIT_QUARANTINE_PATH',
+ ] as const;
+ 
++const shareFixture = Effect.Effect.gen(function* () {
++  const fs = yield* Effect.FileSystem.FileSystem;
++  const root = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-share-file-'});
++  const share = join(root, 'share');
++  yield* fs.makeDirectory(join(share, 'directory'), {recursive: true});
++  yield* fs.writeFileString(join(share, 'directory', 'note.md'), 'shared');
++  return {fs, root, share};
++});
++
+ describe('isShareFile', () => {
+-  it('refuses a file that is a link or is read through a link, and a path outside the share', async () => {
+-    const root = await mkdtemp(join(tmpdir(), 'threadnote-share-file-'));
+-    try {
+-      const share = join(root, 'share');
+-      await mkdir(join(share, 'directory'), {recursive: true});
+-      await mkdir(join(root, 'private'));
+-      await writeFile(join(root, 'private', 'note.md'), 'private');
+-      await writeFile(join(share, 'directory', 'note.md'), 'shared');
+-      await symlink(join(root, 'private'), join(share, 'linked'));
+-      await symlink(join(root, 'private', 'note.md'), join(share, 'directory', 'link.md'));
+-      const answer = (path: string) => runEffect(isShareFile(share, join(share, path)));
+-      expect(await answer('directory/note.md')).toBe(true);
+-      for (const path of ['linked/note.md', 'directory/link.md', 'directory', 'absent.md', '../private/note.md'])
+-        expect(await answer(path), path).toBe(false);
+-    } finally {
+-      await rm(root, {force: true, recursive: true});
+-    }
+-  });
++  effectIt.effect('refuses a file that is a link or is read through a link, and a path outside the share', () =>
++    Effect.Effect.gen(function* () {
++      const {fs, root, share} = yield* shareFixture;
++      yield* fs.makeDirectory(join(root, 'private'));
++      yield* fs.writeFileString(join(root, 'private', 'note.md'), 'private');
++      yield* fs.symlink(join(root, 'private'), join(share, 'linked'));
++      yield* fs.symlink(join(root, 'private', 'note.md'), join(share, 'directory', 'link.md'));
++      yield* fs.symlink(join(root, 'absent.md'), join(share, 'directory', 'dangling.md'));
++      expect(yield* isShareFile(share, join(share, 'directory/note.md'))).toBe(true);
++      for (const path of [
++        'linked/note.md',
++        'directory/link.md',
++        'directory/dangling.md',
++        'directory',
++        'directory/note.md/child.md',
++        'absent.md',
++        '../private/note.md',
++      ])
++        expect(yield* isShareFile(share, join(share, path)), path).toBe(false);
++    }).pipe(provideTestLayer(BunServices.layer)),
++  );
++
++  // Windows and the superuser ignore the mode bits.
++  effectIt.effect.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
++    'fails for a file it cannot inspect instead of reporting it absent',
++    () =>
++      Effect.Effect.gen(function* () {
++        const {fs, share} = yield* shareFixture;
++        const directory = join(share, 'directory');
++        const error = yield* Effect.Effect.acquireUseRelease(
++          fs.chmod(directory, 0o000),
++          () => isShareFile(share, join(directory, 'note.md')).pipe(Effect.Effect.flip),
++          () => fs.chmod(directory, 0o700).pipe(Effect.Effect.orDie),
++        );
++        expect(error.reason._tag).toBe('PermissionDenied');
++      }).pipe(provideTestLayer(BunServices.layer)),
++  );
+ });
+ 
+ describe('changesAtHead', () => {

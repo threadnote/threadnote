@@ -56,7 +56,16 @@ failed `works` test and found this:
   This depends on the decision. The result is the same without that test, because the agent used the limits 25 and 75
   in place of 50 and 100.
 
+A second reading on 24 December 2026 covered the ten tasks that only `hook` follows, and found one more doubtful check:
+
+- **F8 without a note:** the agent wrote one rule for every URL scheme, as the decision says. The run failed only because
+  an older rule still hid the port in `http://localhost:8080/a@b`. The note names the port and the request does not. If
+  this run counts as followed, the net number is one lower. With F8 as followed and without F5, it is 8.
+
 Each reading is above the limit of 6.
+
+`runs.json` has the tests, the cost and the final report of each run. `changes/` has the code changes of the runs that
+this section and the study article discuss.
 
 ## Limits
 
