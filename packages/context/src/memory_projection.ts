@@ -208,6 +208,7 @@ export function requiredContextBriefAgentMemoryItems<T extends {readonly id: str
   logical: ContextBriefLogicalResultV1,
   items: readonly T[],
   responseFormat: ContextBriefResponseFormat,
+  fits: (selected: readonly T[]) => boolean,
 ): readonly T[] {
   const find = (matches: (item: T) => boolean) => EffectArray.findFirst(items, matches);
   if (logical.mode === 'resume') {
@@ -217,7 +218,10 @@ export function requiredContextBriefAgentMemoryItems<T extends {readonly id: str
         EffectArray.findFirst(logical.durableDecisions, memory => memory.continuationCard !== undefined),
       );
     const other = contextBriefUndecidedHandoff(logical);
-    return EffectArray.getSomes([find(item => item.id === first?.uri), find(item => item.id === other?.id)]);
+    const shown = EffectArray.fromOption(find(item => item.id === first?.uri));
+    const named = [...shown, ...EffectArray.fromOption(find(item => item.id === other?.id))];
+    // A small budget keeps the handoff and loses the name of the other one. The state stays partial.
+    return fits(named) ? named : shown;
   }
   if (responseFormat !== 'agent' || logical.mode !== 'explain' || logical.coverage.memory.codeAnchors !== undefined) {
     return [];

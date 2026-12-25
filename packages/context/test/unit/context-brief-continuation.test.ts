@@ -464,7 +464,13 @@ describe('Context Brief continuation contracts', () => {
         uri: `threadnote://user/test/memories/handoffs/active/app/${topic}.md`,
       }),
     );
-    const resume = (task: string, candidates = [older, newer], budgetTokens = 1_250, chosenHandoffUri?: string) => {
+    const resume = (
+      task: string,
+      candidates = [older, newer],
+      budgetTokens = 1_250,
+      chosenHandoffUri?: string,
+      format: 'agent' | 'dual' = 'agent',
+    ) => {
       const {structuredContent, text} = projectContextBrief(
         assembleContextBriefLogicalResult({
           graph: {...graph(false), cards: [], codeGraphOff: true, contracts: [], gaps: []},
@@ -480,7 +486,7 @@ describe('Context Brief continuation contracts', () => {
           plan: planContextBrief({...request('resume', 'compact', budgetTokens), task}),
         }),
         budgetTokens,
-        'agent',
+        format,
       );
       return {
         first: structuredContent.activeHandoffs[0]?.topic,
@@ -516,6 +522,19 @@ describe('Context Brief continuation contracts', () => {
       expect(undecided.text).toContain('Task: fix the invoice export');
     }
     expect(resume('continue the last work', [older, newer], 800)).toMatchObject({namesOther: true, strong: false});
+    // A small budget of the dual format keeps the handoff, and a larger one also names the other handoff.
+    for (const [budget, namesOther] of [
+      [950, false],
+      [1_250, true],
+    ] as const)
+      expect(resume('continue the invoice work', [older, newer], budget, undefined, 'dual'), `${budget}`).toMatchObject(
+        {
+          first: 'invoice-export',
+          namesOther,
+          state: 'partial',
+          strong: false,
+        },
+      );
     expect(resume('continue the last work', [older])).toMatchObject({state: 'sufficient', strong: true});
     // The whole topic wins over a longer one, one word over none, and a number counts.
     const topics = (left: string, right: string) => [

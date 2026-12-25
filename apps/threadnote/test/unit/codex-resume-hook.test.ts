@@ -194,7 +194,7 @@ describe('Codex resume preload', () => {
     const base = logicalResume({
       card: {anchors: 'a.ts', observations: 'It fails.', task: 'ship', unresolved: 'The test.'},
       gaps: [],
-      task: 'Continue the work on f/empty',
+      task: 'Continue the last work',
     });
     const load = (logical: ContextBriefLogicalResultV1) => projectCodexResumePreload(logical, 800, 'agent').text;
     expect(load(base)).toContain('Avoid repeating');

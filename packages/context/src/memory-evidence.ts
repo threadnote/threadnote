@@ -21,7 +21,7 @@ const OTHER_BRANCH_HANDOFF_GAP = 'resume-handoff-of-another-branch';
 
 /** The name of the branch follows after a colon. A stored name with other characters stays out of the text. */
 export const contextBriefOtherBranchHandoffGap = (branch = ''): string =>
-  /^[\w./-]{1,100}$/u.test(branch) ? `${OTHER_BRANCH_HANDOFF_GAP}:${branch}` : OTHER_BRANCH_HANDOFF_GAP;
+  /^[\w./-]{1,64}$/u.test(branch) ? `${OTHER_BRANCH_HANDOFF_GAP}:${branch}` : OTHER_BRANCH_HANDOFF_GAP;
 
 export const isContextBriefHandoffChoiceGap = EffectString.startsWith('resume-handoff-');
 
@@ -802,7 +802,6 @@ export function contextBriefResumeTaskAlignmentScore(
     },
   ];
   const matchedWords = new Set<string>();
-  let matchedPhrases = 0;
   let score = 0;
   for (const field of fields) {
     for (const word of field.terms.words) {
@@ -812,16 +811,15 @@ export function contextBriefResumeTaskAlignmentScore(
     }
     for (const phrase of field.terms.phrases) {
       if (!query.phrases.has(phrase)) continue;
-      matchedPhrases += 1;
       score += field.weight * 3;
     }
   }
   // A longer topic that contains the named one can match more words, at most about twice as much with its card.
   const topicWords = [...fields[0].terms.words];
   if (topicWords.length > 0 && EffectArray.every(topicWords, word => query.words.has(word))) return 4 * score;
-  if (matchedPhrases > 0 || matchedWords.size >= 2) return score;
-  // One shared word is the weakest fit, and a word such as "fix" is none.
-  return EffectArray.some(recallResumeWords(task), word => matchedWords.has(word)) ? CONTEXT_BRIEF_ONE_WORD_FIT : 0;
+  // One shared word is the weakest fit, and words such as "fix the tests" are none.
+  const named = EffectArray.filter(recallResumeWords(task), word => matchedWords.has(word)).length;
+  return named > 1 ? score : named * CONTEXT_BRIEF_ONE_WORD_FIT;
 }
 
 function resumeAlignmentTerms(value: string): {

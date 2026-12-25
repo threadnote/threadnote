@@ -188,7 +188,11 @@ export function registerContextBriefTool(server: EffectMcpServerAdapter, config:
       task,
       workset,
     }) => {
-      const mode = graph || requestedMode === 'explain' || requestedMode === 'resume' ? requestedMode : undefined;
+      // Without the graph the other modes give the normal brief.
+      const mode =
+        graph || requestedMode === 'brief' || requestedMode === 'explain' || requestedMode === 'resume'
+          ? requestedMode
+          : undefined;
       const selectedResponseFormat = responseFormat ?? 'agent';
       const worksetName = normalizeOptionalMetadata(workset);
       const requestedCwd = worksetName ? undefined : normalizeOptionalMetadata(callerCwd);

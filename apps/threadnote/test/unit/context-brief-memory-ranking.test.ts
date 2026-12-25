@@ -180,6 +180,8 @@ describe('Context Brief memory order', () => {
       yield* handoff('shop', 'merged', 'next', 5, 'task: weigh the boxes');
       yield* handoff('shop', 'shop-next-step', 'f/next', 5, 'task: measure the shelves');
       yield* handoff('shop', 'invoice-export', 'f/invoices', 1, 'task: fix the invoice export');
+      yield* handoff('shop', 'curtain-wash', 'f/now', 1, 'task: use warm water');
+      yield* handoff('shop', 'curtain-hang', 'f/rails', 4, 'task: use the rails');
       yield* handoff('bakery', 'foreign', 'f/now', 6, 'task: continue to bake the bread');
       const decisions = path.join(config.agentContextHome, 'data/local/user/me/memories/durable/projects/shop');
       yield* fs.makeDirectory(decisions, {recursive: true});
@@ -252,10 +254,17 @@ describe('Context Brief memory order', () => {
         // One word of several does not name the handoff.
         ['Continue the shop invoice', resume, 'invoice-export'],
         ['Send the invoice to Berlin', resume, 'invoice-export', 'fits-only-in-part'],
+        ['Fix the invoice for Berlin', resume, 'invoice-export', 'fits-only-in-part'],
+        ['Review docs/invoice-form.md', resume, 'invoice-export', 'fits-only-in-part'],
+        // Between equal fits the branch decides.
+        ['Continue the curtain work', resume, 'curtain-wash'],
         // Without a mode, only a task that asks for nothing else resumes.
         ['Continue the last work', byDefault, 'newest', 'chosen-by-branch-and-time'],
         ['Continue the work on f/now', byDefault, 'newest'],
         ['Fix the lamp', byDefault, undefined],
+        // A path is not the name of a branch, and a question is not a wish to go on.
+        ['Finish src/parser.ts', byDefault, undefined],
+        ['What is the current branch?', byDefault, undefined],
       ]);
       // The decision fits the task and names no code. It stays next to the handoff that no word chose.
       expect(yield* brief('Fix the lamp')).toEqual({

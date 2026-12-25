@@ -329,11 +329,12 @@ export const retrieveContextBriefMemoryEvidence = Effect.fn('contextBrief.retrie
   const fitsInPart =
     fits &&
     (ranking.handoffFits === 'by-meaning' ||
-      (best <= CONTEXT_BRIEF_ONE_WORD_FIT &&
-        recallResumeWords(plan.query, EffectArray.join([scopedEligibility.project ?? '', ...namedBranches], ' '))
-          .length > 1));
+      (best <= CONTEXT_BRIEF_ONE_WORD_FIT && recallResumeWords(plan.query, scopedEligibility.project).length > 1));
+  const equalFits = EffectArray.filter(handoffs, candidate => score(candidate) === best);
   const selection =
-    plan.resume === true && plan.scope.kind === 'repository' && (!fits || fitsInPart || namedBranches.length > 0)
+    plan.resume === true &&
+    plan.scope.kind === 'repository' &&
+    (!fits || fitsInPart || equalFits.length > 1 || namedBranches.length > 0)
       ? yield* selectProjectMemoryPointers(config, {callerCwd: plan.scope.callerCwd, namedBranches}).pipe(
           Effect.orElseSucceed(() => undefined),
         )
@@ -361,14 +362,22 @@ export const retrieveContextBriefMemoryEvidence = Effect.fn('contextBrief.retrie
     if (!fitsInPart) return undefined;
     // The handoffs of the current branch come first, so here the branch has one.
     if (selection?.handoffs?.[0]?.isCurrent !== false) return CONTEXT_BRIEF_WEAK_HANDOFF_GAP;
-    const shown = EffectArray.filter(handoffs, candidate => score(candidate) === best);
-    return contextBriefOtherBranchHandoffGap(shown.length === 1 ? storedOf(shown[0].uri)?.branch : undefined);
+    return contextBriefOtherBranchHandoffGap(equalFits.length === 1 ? storedOf(equalFits[0].uri)?.branch : undefined);
   };
   const handoff = namedHandoff ?? newestHandoff;
   const gap = choiceGap();
+  // Between equal fits the branch decides, then the time. The planner orders by the fit first.
+  const newestFirst = EffectArray.map(selection?.handoffs ?? [], ({uri}) => uri);
+  const place = ({uri}: ContextBriefMemoryCandidateV1) =>
+    newestFirst.includes(uri) ? newestFirst.indexOf(uri) : newestFirst.length;
+  const ordered = [...handoffs].sort((left, right) => place(left) - place(right));
+  let next = 0;
   const candidates =
     handoff === undefined
-      ? read.candidates
+      ? EffectArray.map(read.candidates, (candidate, rank) => ({
+          ...(candidate.kind === 'handoff' ? ordered[next++] : candidate),
+          rank,
+        }))
       : EffectArray.map(
           [
             handoff,

@@ -6,7 +6,6 @@ import {CODEX_RESUME_ADDITIONAL_CONTEXT_LIMIT} from './hooks.js';
 import {THREADNOTE_CODEX_RESUME_PRELOAD_ENV} from '../constants.js';
 import {markSessionBaseline} from '../context_check/session_baseline.js';
 import {readHookPayload} from '../hooks.js';
-import {branchesNamedIn} from '../memory/project_pointers.js';
 import {contextBriefHandoffChoiceText, contextBriefHandoffIsUnsure} from '@threadnote/context/memory-evidence';
 import {asksOnlyToResume} from '@threadnote/recall/task_words';
 import {resolveRepositoryIdentity} from '@threadnote/graph/repository';
@@ -410,10 +409,7 @@ function selectCodexResumeHandoff(
   // Any first prompt of a session comes here. "Continue" asks for the work of the branch, "Fix the lamp" does not.
   if (
     contextBriefHandoffChoiceText(logical.coverage.gaps) !== undefined &&
-    !asksOnlyToResume(
-      logical.task,
-      EffectArray.join([logical.activeHandoffs[0]?.project ?? '', ...branchesNamedIn(logical.task)], ' '),
-    )
+    !asksOnlyToResume(logical.task, logical.activeHandoffs[0]?.project)
   )
     return {reason: 'no-ranked-handoff'};
   const handoff = [...logical.activeHandoffs].sort(

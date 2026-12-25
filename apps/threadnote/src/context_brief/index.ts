@@ -70,8 +70,7 @@ import {
   type ContextBriefMemorySource,
 } from './memory_evidence.js';
 import {planContextBrief} from '@threadnote/context/planner';
-import {asksOnlyToResume, hasResumeWord} from '@threadnote/recall/task_words';
-import {branchesNamedIn} from '../memory/project_pointers.js';
+import {asksOnlyToResume, hasContinueWord} from '@threadnote/recall/task_words';
 import {resolveWorkspaceBranch, resolveWorkspaceRepoName} from '../utils.js';
 import {projectContextBrief} from '@threadnote/context/projector';
 import {readContextBriefLexicalEvidence, readContextBriefTestNames} from '@threadnote/context/lexical_evidence';
@@ -390,20 +389,18 @@ const withCodeRefPaths = Effect.fn('contextBrief.withCodeRefPaths')(function* (
   return {...input, codeRefs: EffectArray.take(uniqueCodeRefPaths(paths), CONTEXT_BRIEF_MAXIMUM_CODE_REFS)};
 });
 
-/** A task without a mode that only asks to go on with earlier work resumes. A name of a branch or repository is no other work. */
+/** A task without a mode that only asks to go on with earlier work resumes. The name of the current branch or repository is no other work. */
 const withResumeMode = Effect.fn('contextBrief.withResumeMode')(function* (input: unknown) {
   if (!Predicate.isObject(input) || input.mode !== undefined || !Predicate.isString(input.task)) return input;
   const {scope, task} = input;
   // Read Git only for a task with a word such as "continue".
-  if (!Predicate.isObject(scope) || !Predicate.isString(scope.callerCwd) || !hasResumeWord(task)) return input;
+  if (!Predicate.isObject(scope) || !Predicate.isString(scope.callerCwd) || !hasContinueWord(task)) return input;
   const options = {cwd: scope.callerCwd, includeProcessCwd: false};
   const [branch = '', repository = ''] = yield* Effect.all([
     resolveWorkspaceBranch(options),
     resolveWorkspaceRepoName(options),
   ]).pipe(Effect.orElseSucceed(() => []));
-  return asksOnlyToResume(task, EffectArray.join([...branchesNamedIn(task), branch, repository], ' '))
-    ? {...input, mode: 'resume'}
-    : input;
+  return asksOnlyToResume(task, `${branch} ${repository}`) ? {...input, mode: 'resume'} : input;
 });
 
 /**

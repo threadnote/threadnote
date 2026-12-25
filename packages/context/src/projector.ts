@@ -85,8 +85,8 @@ import {
   CONTEXT_BRIEF_AGENT_VIEW_SCOPE_KEYS,
   compactMinimumContextBriefScope,
   preservesBaselineEvidence,
+  preservesResumeBaselineEvidence,
 } from './projection_view.js';
-import {preservesResumeBaselineEvidence} from './projection_view.js';
 import {
   compactProjectedFollowUp,
   compactProjectedGraphCard,
@@ -243,10 +243,16 @@ function projectContextBriefCore(
   const maximumBytes = projectionMaximumBytes(maximumEstimatedTokens);
   const items = projectionItems(logical, responseFormat, resumeFocusUri);
   const graphRecoveryItem = requiredGraphRecoveryItem(logical, items);
+  const fitsBudget = (selected: readonly ProjectionItem[], protectedUri?: string, shown?: ReadonlySet<string>) =>
+    measureContextBriefResponse(
+      renderProjection(logical, selected, protectedUri, shown ?? new Set(), resumeFocusUri),
+      responseFormat,
+    ).totalBytes <= maximumBytes;
+  const gapItems = requiredCoverageGapItems(items);
   const baseRequiredItems = uniqueProjectionItems(
     EffectArray.filter(
       [
-        ...requiredCoverageGapItems(items),
+        ...gapItems,
         ...(resumeFocusUri === undefined
           ? []
           : EffectArray.filter(items, item => item.lane === 'coverage-gap' || item.lane === 'verified-procedure')),
@@ -254,7 +260,7 @@ function projectContextBriefCore(
         EffectOption.getOrUndefined(
           EffectArray.findFirst(items, item => item.lane === 'handoff' && item.id === resumeFocusUri),
         ),
-        ...requiredContextBriefAgentMemoryItems(logical, items, responseFormat),
+        ...requiredContextBriefAgentMemoryItems(logical, items, responseFormat, x => fitsBudget([...gapItems, ...x])),
         ...requiredContextBriefSourceProjectionItems(logical, items),
         ...requiredContextBriefLexicalProjectionItems(logical, items),
         ...requiredAgentWorksetRecoveryItems(logical, items, responseFormat),
@@ -298,11 +304,7 @@ function projectContextBriefCore(
     warningCount,
     [coreItems, baseRequiredItems],
     compactMemoryUris,
-    (selected, shown) =>
-      measureContextBriefResponse(
-        renderProjection(logical, selected, protectedMemoryUri, shown, resumeFocusUri),
-        responseFormat,
-      ).totalBytes <= maximumBytes,
+    (selected, shown) => fitsBudget(selected, protectedMemoryUri, shown),
   );
   const render = (selected: readonly ProjectionItem[]) =>
     renderProjection(logical, selected, protectedMemoryUri, compactUris, resumeFocusUri);
