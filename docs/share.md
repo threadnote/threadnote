@@ -129,9 +129,17 @@ When an automatic sync does not finish, recall and read show the newest warning 
 and the CLI shows it at most once an hour. `threadnote doctor` shows it each time. The warning goes away after a good
 sync.
 
+When two people change different parts of one memory, `share sync` merges both edits and keeps the later time in the
+header. When they change the same text, the sync stops with an open Git rebase. The message names the files and the
+steps: edit the files, add them, continue the rebase, and sync again. A sync or a publish refuses a memory that still
+has the conflict markers of the merge.
+
 While a Git operation is open in the worktree of the team, `share conflict resolve` writes nothing. It also writes
-nothing when the clone and the remote both have new commits. The message names the Git steps: add the files, continue or
-abort the rebase, and then run `threadnote share sync --team <name>`.
+nothing when the clone and the remote both have new commits. Run `threadnote share sync --team <name>` first.
+
+When its push fails, for example because the remote has newer commits, `share publish` syncs the team once and tries
+again. If that sync stops, your personal copy stays. After a good sync, publish the memory again. When the team
+purged or deleted the memory, the publish stops and does not send it again.
 
 ## Change the remote address
 
