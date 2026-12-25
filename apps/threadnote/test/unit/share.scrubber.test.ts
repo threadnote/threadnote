@@ -745,6 +745,46 @@ describe('redaction of a value after a credential label', () => {
   });
 });
 
+describe('an authorization scheme', () => {
+  it.each([
+    [
+      'curl -H "Authorization: Basic made-up-1" https://a.example',
+      'curl -H "Authorization: Basic [REDACTED]" https://a.example',
+    ],
+    ['authorization=Digest made-up-1', 'authorization=Digest [REDACTED]'],
+    ['Proxy-Authorization:\n  token made-up-1, then text', 'Proxy-Authorization:\n  token [REDACTED], then text'],
+    ['Authorization: `Basic made-up-1`', 'Authorization: `Basic [REDACTED]`'],
+    ['{Authorization=[Basic made-up-1]}', '{Authorization=[Basic [REDACTED]]}'],
+    ['Authorization: Digest username="made",\n  response="made-up-1"\nNext', 'Authorization: Digest [REDACTED]\nNext'],
+    ['{"a":"Authorization: Digest b=made-up-1\\" c"}', '{"a":"Authorization: Digest [REDACTED]\\" c"}'],
+    ['Authorization: Bearer made-up-1', 'Authorization: [REDACTED]'],
+  ])('redacts the value and blocks the publish of %j', (text, redacted) => {
+    expect(redactSensitiveText(text)).toBe(redacted);
+    expect(redactCredentialText(text)).toBe(redacted);
+    expect(applyPublicationScrubber(text, {redact: false}).blocker).toBeDefined();
+  });
+
+  it.each([
+    // This value is too short to block a publish.
+    ['Authorization: Basic made-up\nNext text', 'Authorization: Basic [REDACTED]\nNext text'],
+    ['Authorization: token :\n{"password": "made up"}', 'Authorization: [REDACTED] :\n{"password": "[REDACTED]"}'],
+  ])('redacts %j', (text, redacted) => {
+    expect(redactSensitiveText(text)).toBe(redacted);
+  });
+
+  it.each([
+    'Authorization: Basic access is described below',
+    'Authorization: Basic authentication.\nNext text',
+    'Authorization: token $MADE_UP_1',
+    'Authorization: Digest or Basic, see src/v2/auth.ts',
+    'Authorization: token src/v2/auth.ts',
+    'Use `Authorization: Basic credentials` here.',
+  ])('leaves %j unchanged and lets it pass', text => {
+    expect(redactSensitiveText(text)).toBe(text);
+    expect(applyPublicationScrubber(text, {redact: false}).blocker).toBeUndefined();
+  });
+});
+
 describe('text below a credential label', () => {
   it.each([
     '**Session:** Worked on the parser',
