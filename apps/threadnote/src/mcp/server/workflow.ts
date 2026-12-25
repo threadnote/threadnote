@@ -1,5 +1,5 @@
 import {runNativeTaskAuthoring} from '../../workflow_automation/task_authoring.js';
-import {Effect, Schema, Struct} from 'effect';
+import {Effect, Predicate, Schema, Struct} from 'effect';
 import {McpInput} from '../../effect/ai/mcp.js';
 import {readNativeTaskNoticeView, readNativeTaskView} from '../../workflow_automation/task.js';
 import {
@@ -241,10 +241,13 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
         return yield* readNativeTaskNoticeView(config, {...input, noticeRoute});
       }
       const result = yield* readNativeTaskView(config, input);
+      const intentHash =
+        'authoring' in result && Predicate.isObject(result.authoring) ? result.authoring.intentHash : undefined;
       const next = fillNativeNext(nativeNextForTaskAction(result.next.action, runId, callerCwd, result.delivery), {
         taskRef: result.taskRef,
         snapshotRef: result.phase?.snapshot?.snapshotRef,
         validationRef: result.phase?.validationRef,
+        intentHash: typeof intentHash === 'string' ? intentHash : undefined,
       });
       const response =
         'closeout' in result || next.tool === 'workflow_task_view' || 'tool' in result.next

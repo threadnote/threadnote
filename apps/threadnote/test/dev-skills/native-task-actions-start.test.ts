@@ -4051,7 +4051,7 @@ describe('native task actions', () => {
 
   effectIt.effect('binds an admitted compact phase to the branch that holds its uncommitted work', () =>
     Effect.gen(function* () {
-      const {act, fs, intent, path, repo, start} = yield* unnamedStartFixture;
+      const {act, config, fs, intent, path, repo, start} = yield* unnamedStartFixture;
       const git = (...args: readonly string[]) => runCommandEffect('git', ['-C', repo, ...args]);
       const bound = EffectString.trim((yield* git('branch', '--show-current')).stdout);
       const started = yield* start({intent});
@@ -4061,6 +4061,13 @@ describe('native task actions', () => {
         arguments: {presentedIntentHash: started.intentHash, delivery: '<delivery>', baseBranch: '<baseBranch>'},
       });
       const runId = started.runId;
+      // The card of the draft gives the same confirm as the start.
+      const mcp = new EffectMcpServerAdapter('test', '1', 'fixture');
+      registerWorkflowTaskTool(mcp, config);
+      const card = object(
+        object(yield* mcp.invokeTool('workflow_task_view', {runId, callerCwd: repo})).structuredContent,
+      );
+      expect(object(card.next).arguments).toEqual(object(started.next).arguments);
       const admitted = yield* act({
         command: 'compact-confirm',
         runId,

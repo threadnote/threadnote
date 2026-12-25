@@ -414,7 +414,7 @@ export const nativeNextForTaskAction = (
     case 'complete':
       return nativeNext.finish(scope);
     case 'compact-confirm':
-      return nativeNext.compactConfirm(scope);
+      return nativeNext.compactConfirm(scope, ['delivery', 'baseBranch']);
     case 'blocked':
       return nativeControlNext(scope, 'resume', {reason: nativeNextPlaceholder('reason')});
     case 'reconcile-plan':

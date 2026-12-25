@@ -1017,7 +1017,7 @@ describe('native task actions', () => {
       );
       expect(interleaving.wasCaptured()).toBe(true);
       expect(yield* f.fs.readDirectory(jobsDirectory)).toEqual(jobsBeforeReplay);
-      expect(lostFinishReplay).toMatchObject({status: 'complete', stage: 'finish', replayed: true, finishRef});
+      expect(lostFinishReplay).toMatchObject({status: 'complete', stage: 'finish', finishRef});
       const complete = object(
         yield* runNativeTaskAction(f.config, {
           command: 'finish',
@@ -1026,7 +1026,9 @@ describe('native task actions', () => {
           finishRef,
         }),
       );
-      expect(complete).toMatchObject({status: 'complete', replayed: true});
+      // The caller can read the completion by reference for the first time, so it is not reported as a repeat.
+      expect(complete).toMatchObject({status: 'complete'});
+      expect(complete).not.toHaveProperty('replayed');
       const completedCloseoutBytes = yield* f.fs.readFileString(closeoutFile);
       const completedCloseout = yield* readNativeCloseoutJournal(f.config, 'native-run', decodeJournal);
       expect(completedCloseout?.state.status).toBe('complete');
@@ -1036,7 +1038,11 @@ describe('native task actions', () => {
       // A finished task answers a repeated proposal with its completion and offers no further action.
       const finishAgain = (sent: object) =>
         runNativeTaskAction(f.config, {command: 'finish', runId: 'native-run', callerCwd: f.repo, proposal: sent});
-      expect(yield* finishAgain(readbackProposal)).toMatchObject({status: 'complete', closeout: complete.closeout});
+      expect(yield* finishAgain(readbackProposal)).toMatchObject({
+        status: 'complete',
+        replayed: true,
+        closeout: complete.closeout,
+      });
       expect(yield* finishAgain(changedProposal).pipe(Effect.flip)).toMatchObject({code: 'closeout-intent-conflict'});
       const finishedView = object(
         object(yield* mcp.invokeTool('workflow_task_view', {runId: 'native-run', callerCwd: f.repo})).structuredContent,
@@ -1174,7 +1180,7 @@ describe('native task actions', () => {
           finishRef,
         }),
       );
-      expect(exactFinish).toMatchObject({status: 'complete', replayed: true});
+      expect(exactFinish).toMatchObject({status: 'complete'});
       expect(yield* f.fs.readFileString(closeoutFile)).toBe(completedCloseoutBytes);
       const terminalView = object(
         yield* readNativeTaskView(f.config, {runId: 'native-run', callerCwd: f.repo, detail: 'packet'}),
@@ -2815,7 +2821,7 @@ describe('native task actions', () => {
         Effect.provideService(FileSystem.FileSystem, interleaving.filesystem),
       );
       expect(interleaving.wasCaptured()).toBe(true);
-      expect(completed).toMatchObject({status: 'complete', stage: 'finish', replayed: true, finishRef});
+      expect(completed).toMatchObject({status: 'complete', stage: 'finish', finishRef});
       const canonical = yield* readNativeCloseoutJournal(f.config, 'native-run', decodeJournal);
       expect(canonical?.state.status).toBe('complete');
       expect(canonical?.state.transactionId).toBe(prepared?.state.transactionId);
@@ -2929,7 +2935,7 @@ describe('native task actions', () => {
       // The continued job keeps the output that the stopped job already recorded.
       for (const [key, output] of EffectRecord.toEntries(progressedOutputs))
         expect(canonical?.state.outputs[key]).toEqual(output);
-      expect(completed).toMatchObject({status: 'complete', replayed: true, finishRef: continuedRef});
+      expect(completed).toMatchObject({status: 'complete', finishRef: continuedRef});
       // The stale original reference and its preparation reference report the completed closeout, as the view does.
       for (const fields of [{finishRef}, {finishRef, resume: true}, {prepareRef}])
         expect(yield* finish(fields)).toMatchObject({
