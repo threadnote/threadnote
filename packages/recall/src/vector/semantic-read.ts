@@ -443,7 +443,12 @@ export const selectedSemanticScoreSnapshot = Effect.fn('vectorIndex.selectedSema
   // A masked result is bound to its mask's lexical generation, never to the served vector corpus.
   return state.mask === undefined
     ? {readiness: 'current' as const, corpusGeneration: state.corpusGeneration ?? options.corpusGeneration, scores}
-    : {readiness: 'serving-older' as const, corpusGeneration: state.mask.contentGeneration, scores};
+    : {
+        readiness: 'serving-older' as const,
+        corpusGeneration: state.mask.contentGeneration,
+        scores,
+        unscoredUris: state.mask.uris,
+      };
 });
 
 /** Stable scores-only API; query inference remains in the caller's foreground runtime. */

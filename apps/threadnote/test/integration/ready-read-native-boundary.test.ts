@@ -25,7 +25,7 @@ import * as EffectString from 'effect/String';
 import {describe, expect, it} from 'vitest';
 import fc from 'fast-check';
 import {formatMemoryDocument} from '@threadnote/memory/document';
-import {makeReadDeadline, readDeadlineRemaining} from '@threadnote/platform/read_deadline';
+import {makeReadDeadline, ReadDeadlineContext, readDeadlineRemaining} from '@threadnote/platform/read_deadline';
 import {SystemInfo} from '@threadnote/platform/system';
 import {
   CommandCleanupUnconfirmed,
@@ -47,7 +47,7 @@ import {
   RecallReadyReadBoundaryError,
   type RecallReadyReadRequest,
 } from '@threadnote/recall/read_boundary';
-import {CONTEXT_BRIEF_READ_MILLISECONDS} from '@threadnote/context/compiler';
+import {CONTEXT_BRIEF_MEMORY_EXTRA_MILLISECONDS, CONTEXT_BRIEF_READ_MILLISECONDS} from '@threadnote/context/compiler';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {
   makeReadyRecallReadBoundary,
@@ -973,6 +973,7 @@ describe('owned native ready-read boundary', () => {
       const f = yield* fixture;
       const command = yield* CommandExecutor;
       const recallReads: string[] = [];
+      let firstReadMilliseconds = 0;
       // The route is the contract here, so no read worker starts.
       const observed = CommandExecutor.of({
         ...command,
@@ -985,11 +986,16 @@ describe('owned native ready-read boundary', () => {
               : command.execute(executable, args, options);
           }),
         openSession: (executable, args) =>
-          Effect.suspend(() => {
+          Effect.gen(function* () {
             recallReads.push('session');
-            return Effect.fail(
-              CommandSpawnFailed.make({executable, args: [...args], message: 'Not started.', cause: undefined}),
-            );
+            const deadline = yield* Effect.serviceOption(ReadDeadlineContext);
+            if (Option.isSome(deadline)) firstReadMilliseconds = yield* readDeadlineRemaining(deadline.value);
+            return yield* CommandSpawnFailed.make({
+              executable,
+              args: [...args],
+              message: 'Not started.',
+              cause: undefined,
+            });
           }),
       });
       yield* compileContextBrief(
@@ -1005,6 +1011,10 @@ describe('owned native ready-read boundary', () => {
         Effect.provideService(CommandExecutor, observed),
       );
       expect(recallReads).toEqual(['session']);
+      // The brief needs the ranking by words, so this read can use more than the time of the ranking by meaning.
+      expect(firstReadMilliseconds).toBeGreaterThan(
+        CONTEXT_BRIEF_READ_MILLISECONDS + CONTEXT_BRIEF_MEMORY_EXTRA_MILLISECONDS,
+      );
     }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
   );
 

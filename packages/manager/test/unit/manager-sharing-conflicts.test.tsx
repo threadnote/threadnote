@@ -111,7 +111,7 @@ describe('Sharing conflict resolution', () => {
     expect(resolved).not.toHaveBeenCalled();
     expect(button('Reload versions')).toBeDefined();
   });
-  it('disables accepting a different memory identity and editing read-only teams', async () => {
+  it('lets a read-only team take a shared version with another memory identity, and edit nothing', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(
@@ -120,7 +120,7 @@ describe('Sharing conflict resolution', () => {
             JSON.stringify({
               ...conflict,
               identityConflict: 'changed',
-              canUseShared: false,
+              canUseShared: true,
               canKeepLocal: false,
               canMerge: false,
               readOnly: true,
@@ -129,10 +129,10 @@ describe('Sharing conflict resolution', () => {
       ),
     );
     await render(<ConflictResolver id={conflict.id} onClose={() => undefined} onResolved={async () => undefined} />);
-    expect(button('Use shared').disabled).toBe(true);
+    expect(button('Use shared').disabled).toBe(false);
     expect(button('Keep local').disabled).toBe(true);
     expect(button('Edit resolution').disabled).toBe(true);
-    expect(document.body.textContent).toContain('different memory identities');
+    expect(document.body.textContent).toContain('another memory at this path');
   });
 });
 

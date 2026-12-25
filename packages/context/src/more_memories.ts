@@ -2,6 +2,7 @@ import {Array as EffectArray, Option as EffectOption, Schema} from 'effect';
 import * as Effect from 'effect';
 import * as EffectString from 'effect/String';
 
+import {memoryIdFromIdentityAlias} from '@threadnote/memory/identity-alias';
 import type {ContextBriefLogicalResultV1, ContextBriefMemoryTitleV1, ContextBriefV1} from './types.js';
 
 const CONTEXT_BRIEF_MEMORY_TITLES = 5;
@@ -21,12 +22,15 @@ export function withContextBriefMemoryTitles(
   fits: (brief: ContextBriefV1) => boolean,
 ): ContextBriefV1 {
   if (brief.mode === 'resume' || brief.durableDecisions.length === 0) return brief;
-  const shown = new Set(EffectArray.map(brief.durableDecisions, memory => memory.uri));
+  // The brief can show a memory by its identity alias.
+  const shown = new Set(
+    EffectArray.map(brief.durableDecisions, memory => memoryIdFromIdentityAlias(memory.uri) ?? memory.uri),
+  );
   const titles = EffectArray.map(
-    EffectArray.filter(logical.durableDecisions, memory => !shown.has(memory.uri)).slice(
-      0,
-      CONTEXT_BRIEF_MEMORY_TITLES,
-    ),
+    EffectArray.filter(
+      logical.durableDecisions,
+      memory => !shown.has(memory.uri) && !shown.has(memory.memoryId ?? memory.uri),
+    ).slice(0, CONTEXT_BRIEF_MEMORY_TITLES),
     memory => ({title: memoryTitle(memory.excerpt), uri: memory.uri}),
   );
   for (let count = titles.length; count > 0; count -= 1) {

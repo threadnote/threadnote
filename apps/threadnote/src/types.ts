@@ -368,6 +368,8 @@ export interface ShareStatusOptions {
 }
 
 export interface ShareSyncOptions {
+  /** Follow a rewritten remote history without a purge record, although it loses files of the team. */
+  readonly acceptRewrite?: boolean;
   readonly autoCommit?: boolean;
   readonly dryRun?: boolean;
   readonly message?: string;

@@ -25,6 +25,7 @@ import {ApplicationLayer} from '../../src/effect/runtime.js';
 import {EffectMcpServerAdapter} from '../../src/effect/ai/mcp.js';
 import {registerWorkflowTaskTool} from '../../src/mcp/server/workflow.js';
 import {stopSupersededStandalonePrWatch} from '../../src/workflow_automation/standalone_pr_watch.js';
+import {expandRefs} from '../../src/workflow_automation/short_refs.js';
 import {runNativeTaskAction} from '../../src/workflow_automation/task_actions.js';
 import {runNativeWatch} from '../../src/workflow_automation/watch.js';
 import {readNativeWatch, writeNativeWatch} from '../../src/workflow_automation/watch_store.js';
@@ -245,7 +246,8 @@ describe('standalone PR watches', () => {
           .invokeTool('workflow_task_watch_pr', {operation: 'start', callerCwd: f.repo, prUrl, wakeup})
           .pipe(Effect.provideService(CommandExecutor, f.commands), Effect.provideService(SystemInfo, f.system));
         const started = object(object(envelope).structuredContent);
-        const watchRef = String(started.watchRef);
+        expect(started.watchRef).toMatch(/^watch-ref-[a-f0-9]{24}$/u);
+        const watchRef = String(object(yield* expandRefs(f.config, started)).watchRef);
         expect(started).toMatchObject({status: 'watching', authority: 'monitor-only', prUrl});
         expect(watchRef).toMatch(/^threadnote-standalone-watch-v1:/u);
         expect(f.spawns()).toBe(1);
