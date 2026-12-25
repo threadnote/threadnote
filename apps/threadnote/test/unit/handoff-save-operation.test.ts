@@ -9,6 +9,8 @@ import {
 } from '@threadnote/testing/node-fs-promises';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {createMemoryCodeCitation, formatMemoryCodeCitationLines} from '@threadnote/memory/code/citation';
+import {memoryRecordCallerContentHash} from '@threadnote/memory/content-hash';
+import {parseMemoryDocument} from '@threadnote/memory/document';
 import {parseResourceId} from '@threadnote/store/resource-id';
 import {recallIndexStatus} from '@threadnote/recall/index';
 import * as BunServices from '@effect/platform-bun/BunServices';
@@ -890,10 +892,21 @@ effectIt.effect('a save onto an existing topic without replaceUri fails with a n
               });
             });
             expect((yield* call('remember_context', own)).structuredContent).toMatchObject({state: 'complete'});
-            expect((yield* slowReplace).structuredContent).toMatchObject({state: 'complete'});
-            yield* launchOwnedHandoffSave(config, {...replaceOwn, text: 'Text of another agent.'}).pipe(
-              Effect.provideService(CurrentHandoffSaveSpawn, spawn),
+            const later = yield* slowReplace;
+            expect(later.structuredContent).toMatchObject({state: 'complete'});
+            const {contentHash} = yield* Schema.decodeUnknownEffect(Schema.Struct({contentHash: Schema.String}))(
+              later.structuredContent,
             );
+            const other = (servedHash?: string) =>
+              launchOwnedHandoffSave(config, {...replaceOwn, text: 'Text of another agent.'}, servedHash).pipe(
+                Effect.provideService(CurrentHandoffSaveSpawn, spawn),
+              );
+            // A server that did not read the handoff gets the read call; one that did can replace it.
+            expect(yield* other()).toMatchObject({
+              content: [{text: expect.stringContaining(`read_context({"uri":"${replaceOwn.replaceUri}"})`)}],
+              structuredContent: {failureCode: 'memory-conflict', retrySafe: false, state: 'failed'},
+            });
+            expect((yield* other(contentHash)).structuredContent).toMatchObject({state: 'complete'});
             for (const refused of [yield* slowReplace, yield* call('remember_context', replaceOwn)])
               expect(refused).toMatchObject({isError: true, structuredContent: {failureCode: 'memory-conflict'}});
             // The rejected saves wrote nothing: the first body is intact.
@@ -1446,6 +1459,10 @@ effectIt.effect('a worker that stops after the file is verified still gives a sa
       const f = yield* actualHandoff;
       const result = yield* f.start({THREADNOTE_TEST_HANDOFF_CRASH_STAGE: 'lexical'});
       expect(result.structuredContent).toMatchObject({state: 'saved', memoryUri: expect.any(String)});
+      // With the hash, the server knows its own text, so the next replace needs no read.
+      const file = f.home + '/data/local/user/tester/memories/handoffs/active/threadnote/protocol-history.md';
+      const record = parseMemoryDocument('threadnote://unused.md', yield* f.fs.readFileString(file))!;
+      expect(result.structuredContent).toMatchObject({contentHash: memoryRecordCallerContentHash(record)});
     }),
   ),
 );

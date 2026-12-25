@@ -2699,6 +2699,7 @@ describe('Threadnote MCP toolsets', () => {
           EffectString.replace('source_agent_client:', 'memory_id: tn_mcp_replace\nsource_agent_client:'),
         );
         await writeCanonicalMemory(fixture.home, 'mcp-replace-old.md', original);
+        await callText(client, 'read_context', {uri: requestedUri});
         const replaced = await client.callTool(
           {
             arguments: {
@@ -6132,6 +6133,7 @@ describe('Threadnote MCP toolsets', () => {
           }),
         ).resolves.toContain(`replaceUri: "${citationUri}"`);
         await expect(readFile(citationPath, 'utf8')).resolves.toBe(cited);
+        await callText(client, 'read_context', {uri: citationUri});
         const replaced = await callText(client, 'remember_context', {
           project: 'threadnote',
           replaceUri: citationUri,

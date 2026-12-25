@@ -312,7 +312,7 @@ function ReleaseNotes({
             <span className="workspace-status neutral">v{note.version}</span>{' '}
             {Effect.pipe(note.title, EffectString.replace(/^v/, '')) === note.version ? 'Release notes' : note.title}
           </summary>
-          <MarkdownViewer markdown={note.body} />
+          <MarkdownViewer markdown={note.body} wrapped />
         </details>
       ))}
     </div>

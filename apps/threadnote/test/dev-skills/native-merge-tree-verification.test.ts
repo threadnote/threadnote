@@ -5,7 +5,10 @@ import {describe, expect} from 'vitest';
 import {runCommandEffect} from '@threadnote/platform/command';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 import {StandaloneBrokerLayer} from '../../src/effect/runtime-bootstrap.js';
-import {verifyNativeMergeTreeOnAdvancedBase} from '../../src/workflow_automation/cycle_delivery.js';
+import {
+  requireNativeCloseoutSource,
+  verifyNativeMergeTreeOnAdvancedBase,
+} from '../../src/workflow_automation/cycle_delivery.js';
 
 type Files = Readonly<Record<string, string | Uint8Array>>;
 const run = <A, E, R>(program: Effect.Effect<A, E, R>) =>
@@ -128,3 +131,53 @@ describe('native merge tree verification', () => {
     }).pipe(run),
   );
 });
+
+effectIt.effect('names a closeout commit that the source check accepts, for every phase when the merge allows it', () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const repo = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-closeout-source-'});
+    const identity = ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid'];
+    const git = (...args: readonly string[]) =>
+      runCommandEffect('git', ['-C', repo, ...identity, ...args]).pipe(
+        Effect.map(result => EffectString.trim(result.stdout)),
+      );
+    const tree = (file: string) =>
+      fs
+        .writeFileString(path.join(repo, file), `${file}\n`)
+        .pipe(Effect.andThen(git('add', '--all')), Effect.andThen(git('write-tree')));
+    const commit = (content: string, ...parents: readonly string[]) =>
+      git('commit-tree', content, '-m', 'Commit', ...EffectArray.flatMap(parents, parent => ['-p', parent]));
+    yield* git('init', '--initial-branch=main');
+    const base = yield* commit(yield* tree('base.ts'));
+    const treeOne = yield* tree('one.ts');
+    const treeTwo = yield* tree('two.ts');
+    const treeMoved = yield* tree('moved.ts');
+    // Two PRs on the same base advanced after delivery; the second head contains the first head, not its squash.
+    const headOne = yield* commit(treeOne, base);
+    const mergeOne = yield* commit(treeOne, base);
+    const headTwo = yield* commit(treeTwo, headOne);
+    const mergeTwo = yield* commit(treeTwo, mergeOne);
+    const movedMerge = yield* commit(treeMoved, mergeOne);
+    const cycle = {plan: {phases: [{id: 'one'}, {id: 'two'}]}};
+    const one = {headSha: headOne, mergeCommit: mergeOne, advancedTree: treeOne};
+    const two = {headSha: headTwo, mergeCommit: mergeTwo, advancedTree: treeTwo};
+    const check = (phaseId: string, merge: typeof one, head: string) =>
+      git('rev-parse', `${head}^{tree}`).pipe(
+        Effect.flatMap(headTree => requireNativeCloseoutSource(cycle, phaseId, merge, {repo, head, tree: headTree})),
+      );
+    const named = (commitId: string) => ({
+      code: 'closeout-source-drift',
+      message: expect.stringContaining(`Run git switch --detach ${commitId} in ${repo},`),
+    });
+    expect(yield* check('two', two, base).pipe(Effect.flip)).toMatchObject(named(mergeTwo));
+    yield* check('two', two, mergeTwo);
+    yield* check('one', one, mergeTwo);
+    // The base moved before this merge, so only the PR head has the reviewed tree.
+    const moved = {...two, mergeCommit: movedMerge};
+    expect(yield* check('two', moved, movedMerge).pipe(Effect.flip)).toMatchObject(named(headTwo));
+    yield* check('two', moved, headTwo);
+    // An earlier phase only needs its merge in the source.
+    expect(yield* check('one', one, base).pipe(Effect.flip)).toMatchObject(named(mergeOne));
+  }).pipe(run),
+);
