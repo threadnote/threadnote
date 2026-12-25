@@ -99,6 +99,7 @@ import {
 import {
   memoryIdentityWriteLockKeys,
   parseMemoryRelationOption,
+  relationsOfReplacement,
   resolveAuthoredMemoryRelations,
   verifyAuthoredMemoryRelationTargetIdentities,
 } from './relations.js';
@@ -299,6 +300,10 @@ export const runRemember = Effect.fn('runRemember')(function* (config: RuntimeCo
     sourceMemoryId: memoryId,
     sourceUri: replaceUri,
   });
+  const {clearedCount: clearedRelationCount, relations} = relationsOfReplacement(
+    replaced?.metadata.relations,
+    authoredRelations.relations,
+  );
   // Projection computes source_hash from canonical content. Keeping the
   // high-entropy digest out of Threadnote's indexed memory preserves semantic
   // retrieval quality while the stable identity and lifecycle fields remain
@@ -310,7 +315,7 @@ export const runRemember = Effect.fn('runRemember')(function* (config: RuntimeCo
     ...('keywords' in keywordPlan ? {keywords: keywordPlan.keywords} : {}),
     memoryId,
     project: yield* resolveMemoryProject({...options, replaced: replaced?.metadata}),
-    relations: authoredRelations.relations,
+    relations,
     schemaVersion: MEMORY_SCHEMA_VERSION,
     sourceAgentClient: options.sourceAgentClient ?? 'cli',
     ...(citationSourceCommit === undefined ? {} : {sourceCommit: citationSourceCommit, sourceObservedAt: timestamp}),
@@ -365,13 +370,9 @@ export const runRemember = Effect.fn('runRemember')(function* (config: RuntimeCo
       `Cleared ${replaced.metadata.codeCitations.length} prior code citation(s); pass --code-ref to recapture them.`,
     );
   }
-  if (
-    options.dryRun !== true &&
-    replaced?.metadata.relations?.length &&
-    (authoredRelations.relations?.length ?? 0) === 0
-  ) {
+  if (options.dryRun !== true && clearedRelationCount > 0) {
     yield* Console.log(
-      `Cleared ${replaced.metadata.relations.length} prior memory relation(s); pass --relation to author the replacement edges.`,
+      `Cleared ${clearedRelationCount} prior memory relation(s); pass --relation to author the replacement edges.`,
     );
   }
   yield* logKeywordReplaceReceipt(keywordPlan, replaced?.metadata.keywords, {dryRun: options.dryRun});

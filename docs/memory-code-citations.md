@@ -546,12 +546,24 @@ the notes and check if they still agree:
 - If both are correct, save the new note again with a relation to each such note.
 
 In both cases, give the project, the topic, the `codeRefs` and the relations of the note that you replace. Without them,
-the new version gets another address or loses its citations or relations.
+the new version gets another address or loses its citations or relations. Only a `supersedes` relation stays: the new
+version keeps it, unless you give another one.
 
 A saved note that has a relation gets no names, and a note with a relation to the saved note is not named.
 
 Ask the user before you change a shared note. The answer for a shared note names only notes of the same team. A team
 memory server and `threadnote remember` name no related notes.
+
+### Replaced memories
+
+A memory with a `supersedes` relation replaces the memory that it names. The edit hook, `context_brief` and recall do not
+show the replaced memory. `list_context` and `read_context` still show it.
+
+- The memory stays replaced when you archive the newer memory, or when a third memory supersedes the newer one.
+- An expired newer memory, or one after its `valid_to` time, does not replace anything. It was right for a limited time.
+- If you delete the newer memory with `forget`, its relation is gone too, and the older memory is current again. To retire
+  a rule and keep its predecessor replaced, archive it.
+- To restore the older memory, archive the newer one and then save the older one again.
 
 ### The edit hook of Claude Code, Codex and Grok Build
 
@@ -607,8 +619,7 @@ The hook shows memories in this order:
 
 In each group, the order is: verified outcomes, reported outcomes, notes with `Applies to` and `Invariant`, other notes.
 Newer notes come first. The report of a finished workflow is not a rule. It is always one line, after the other shown
-memory. The hook hides a memory that a newer active memory supersedes. For a changed decision, check that it still
-applies. The hook hides a decision when it cannot verify all its citations, or when the cited code in the
+memory. The hook hides a [replaced memory](#replaced-memories). For a changed decision, check that it still applies. The hook hides a decision when it cannot verify all its citations, or when the cited code in the
 edited file was deleted. It hides a handoff when any cited file changed.
 
 A `failed` outcome stays visible when the hook can verify its link to the edited file. The hook says when the edited

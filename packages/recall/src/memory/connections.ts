@@ -560,6 +560,7 @@ export const retrieveRecallMemoryConnections = Effect.fn('recall.retrieveMemoryC
           onReadState: observeReadState,
           directions: ['incoming'],
           includeInactive: true,
+          includeRetiredSuperseders: true,
           limit: currentnessIds.length * ACTIVE_SUPERSEDER_PROOF_LIMIT_PER_MEMORY,
           limitPerSeed: ACTIVE_SUPERSEDER_PROOF_LIMIT_PER_MEMORY,
           memorySeeds: EffectArray.map(currentnessIds, (memoryId, requestedOrdinal) => ({memoryId, requestedOrdinal})),
@@ -607,7 +608,7 @@ export const retrieveRecallMemoryConnections = Effect.fn('recall.retrieveMemoryC
   const missingSupersederIds = [
     ...new Set(
       EffectArray.filter(
-        EffectArray.map(supersederLinks, link => link.sourceMemoryId),
+        EffectArray.flatMap(supersederLinks, link => (link.sourceRetired ? [] : [link.sourceMemoryId])),
         memoryId => !liveCandidateById.has(memoryId) && !conflictIds.has(memoryId),
       ),
     ),
@@ -651,8 +652,10 @@ export const retrieveRecallMemoryConnections = Effect.fn('recall.retrieveMemoryC
   const activeSupersedersByTarget = new Map<string, Set<string>>();
   for (const link of supersederLinks) {
     if (!link.targetMemoryId) continue;
+    if (conflictIds.has(link.sourceMemoryId)) continue;
     const source = liveCandidateById.get(link.sourceMemoryId);
-    if (!source || conflictIds.has(link.sourceMemoryId) || !candidateIsCurrentlyActive(source, now)) continue;
+    // The link index already proved a retired source against its file.
+    if (!link.sourceRetired && (!source || !candidateIsCurrentlyActive(source, now))) continue;
     const sources = activeSupersedersByTarget.get(link.targetMemoryId) ?? new Set<string>();
     sources.add(link.sourceMemoryId);
     activeSupersedersByTarget.set(link.targetMemoryId, sources);

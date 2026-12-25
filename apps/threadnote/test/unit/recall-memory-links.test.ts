@@ -2,6 +2,7 @@ import {Array as EffectArray} from 'effect';
 import {Database} from 'bun:sqlite';
 import {it as effectIt} from '@effect/vitest';
 import {Effect, FileSystem, Path} from 'effect';
+import {TestClock} from 'effect/testing';
 import {describe, expect} from 'vitest';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {formatMemoryDocument, type MemoryMetadata} from '@threadnote/memory/document';
@@ -17,6 +18,7 @@ import {
   loadRecallIndexData,
   recallIndexDatabaseFilename,
 } from '@threadnote/recall/index';
+import {readRecallSupersedesEdges} from '@threadnote/recall/runtime';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 
 interface MemoryLinkRow {
@@ -323,6 +325,82 @@ describe('recall memory links', () => {
         }),
       );
       expect(readMemoryLinkTruncation(home)).toBe(1);
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('keeps a replaced memory replaced after its successor is archived, until the user restores it', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-recall-retired-supersedes-'});
+      const user = 'retired-supersedes-user';
+      const supersedes = (target: string) => ({
+        relations: [{type: 'supersedes' as const, uri: memoryIdentityAlias(`tn_${target}`)}],
+      });
+      const write = (topic: string, extra: Partial<MemoryMetadata> = {}) =>
+        writeMemory(fs, path, home, user, topic, `tn_${topic}`, extra);
+      const archive = Effect.fn('test.archiveMemory')(function* (topic: string, extra: Partial<MemoryMetadata>) {
+        const active = memoryPath(path, home, user, topic);
+        const archived = path.join(
+          home,
+          'data/local/user',
+          user,
+          'memories/durable/archived/threadnote',
+          `${topic}.md`,
+        );
+        yield* write(topic, {status: 'archived', timestamp: '2026-09-02T00:00:00.000Z', ...extra});
+        yield* fs.makeDirectory(path.dirname(archived), {recursive: true});
+        yield* fs.rename(active, archived);
+        const archivedUri = `threadnote://user/${user}/memories/durable/archived/threadnote/${topic}.md`;
+        yield* expireRecallIndexValidation(home, false, [memoryUri(user, topic), archivedUri]);
+        return archived;
+      });
+      const replaced = Effect.fn('test.replacedMemories')(function* (forceRefresh = false) {
+        yield* loadRecallIndexData(config(home, user), {forceRefresh, includeInactive: false});
+        const edges = yield* readRecallSupersedesEdges(
+          config(home, user),
+          EffectArray.map(['first', 'second', 'third'], topic => ({memoryId: `tn_${topic}`})),
+          {allowedUriScopes: [`threadnote://user/${user}/memories`]},
+        );
+        return EffectArray.map(edges, edge => edge.targetMemoryId).sort();
+      });
+
+      yield* write('first');
+      yield* write('second', supersedes('first'));
+      yield* write('third', supersedes('second'));
+      expect(yield* replaced(true)).toEqual(['tn_first', 'tn_second']);
+
+      yield* archive('second', supersedes('first'));
+      expect(yield* replaced()).toEqual(['tn_first', 'tn_second']);
+      const third = yield* archive('third', supersedes('second'));
+      expect(yield* replaced()).toEqual(['tn_first']);
+      expect(yield* replaced(true)).toEqual(['tn_first']);
+
+      // An expired rule was right for a limited time only.
+      yield* archive('second', {...supersedes('first'), validTo: '2026-09-01T00:00:00.000Z'});
+      yield* TestClock.setTime(Date.parse('2026-09-03T00:00:00.000Z'));
+      expect(yield* replaced()).toEqual([]);
+      const second = yield* archive('second', supersedes('first'));
+      expect(yield* replaced()).toEqual(['tn_first']);
+
+      // The first memory takes the place of its successor, or the user saves it again after the archive.
+      yield* write('first', supersedes('second'));
+      yield* expireRecallIndexValidation(home, false, [memoryUri(user, 'first')]);
+      expect(yield* replaced()).toEqual(['tn_second']);
+      yield* write('first');
+      yield* expireRecallIndexValidation(home, false, [memoryUri(user, 'first')]);
+      expect(yield* replaced()).toEqual(['tn_first']);
+      yield* write('first', {timestamp: '2026-09-03T00:00:00.000Z'});
+      yield* expireRecallIndexValidation(home, false, [memoryUri(user, 'first')]);
+      expect(yield* replaced()).toEqual([]);
+
+      // A deleted successor states nothing, also before the index knows that it is gone.
+      yield* write('first');
+      yield* expireRecallIndexValidation(home, false, [memoryUri(user, 'first')]);
+      expect(yield* replaced()).toEqual(['tn_first']);
+      yield* fs.remove(second);
+      yield* fs.remove(third);
+      expect(yield* replaced()).toEqual([]);
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 });

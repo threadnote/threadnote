@@ -17,12 +17,22 @@ import {
   formatMemoryRelationOption,
   normalizeMemoryRelationInputs,
   parseMemoryRelationOption,
+  relationsOfReplacement,
   resolveAuthoredMemoryRelations,
 } from '@threadnote/threadnote/memory/relations';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 
 describe('memory relation authoring', () => {
+  it('keeps the supersedes links of a replaced version unless the caller gives its own', () => {
+    const old = {type: 'supersedes', uri: 'threadnote://memory/tn_old'} as const;
+    const other = {type: 'supersedes', uri: 'threadnote://memory/tn_other'} as const;
+    const related = {type: 'related_to', uri: 'threadnote://memory/tn_related'} as const;
+    expect(relationsOfReplacement([related, old], undefined)).toEqual({clearedCount: 1, relations: [old]});
+    expect(relationsOfReplacement([old], [related])).toEqual({clearedCount: 0, relations: [related, old]});
+    expect(relationsOfReplacement([related, old], [other])).toEqual({clearedCount: 0, relations: [other]});
+  });
+
   it('parses all five CLI relation types and rejects malformed or non-memory targets', () => {
     for (const type of MEMORY_RELATION_TYPES) {
       const relation = parseMemoryRelationOption(`${type}=threadnote://memory/tn_target`);

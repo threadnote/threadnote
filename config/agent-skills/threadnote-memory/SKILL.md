@@ -31,7 +31,7 @@ Close out in order:
 
 `kind: durable`: reusable decisions/contracts; `kind: handoff`: state. Author
 `relations` only from read memories or review evidence; a replacement supplies the complete
-set, so carry forward every still-valid relation. With durable `replaceUri`, pass the read `contentHash` as
+set (only `supersedes` stays), so carry forward every still-valid relation. With durable `replaceUri`, pass the read `contentHash` as
 `expectedContentHash`.
 For a durable attempt, run a plain test command (`npx vitest run <file>`), claim it in
 `outcome: {attempted, result, verification}`.

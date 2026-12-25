@@ -104,6 +104,18 @@ export const initializeRecallDatabase = Effect.fn('recall.initializeDatabase')(f
       )
     ) WITHOUT ROWID
   `);
+  // An archived memory has no document here, but the memory that it replaced stays replaced.
+  yield* sql.unsafe(`
+    CREATE TABLE IF NOT EXISTS retired_supersedes (
+      target_memory_id TEXT NOT NULL,
+      target_locator_digest TEXT NOT NULL,
+      source_uri TEXT NOT NULL,
+      source_path TEXT NOT NULL,
+      source_memory_id TEXT NOT NULL,
+      recorded_at TEXT,
+      PRIMARY KEY (target_memory_id, target_locator_digest, source_uri)
+    ) WITHOUT ROWID
+  `);
   yield* sql.unsafe(`
     CREATE TABLE IF NOT EXISTS oversized_sources (
       uri TEXT PRIMARY KEY NOT NULL
@@ -171,6 +183,7 @@ export const initializeRecallDatabase = Effect.fn('recall.initializeDatabase')(f
     'code_links',
     'memory_links',
     'oversized_sources',
+    'retired_supersedes',
   ] as const) {
     for (const operation of ['INSERT', 'UPDATE', 'DELETE'] as const) {
       yield* sql.unsafe(`

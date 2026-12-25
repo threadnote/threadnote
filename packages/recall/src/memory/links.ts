@@ -1,5 +1,5 @@
 import {Array as EffectArray} from 'effect';
-import {Effect, FileSystem} from 'effect';
+import {DateTime, Effect, FileSystem} from 'effect';
 import * as SqlClient from 'effect/sql/SqlClient';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {
@@ -61,6 +61,8 @@ export interface RecallMemoryLinkMatch {
   readonly sourceMemoryId: string;
   readonly sourceUri: string;
   readonly targetMemoryId?: string;
+  /** The source is archived or superseded, and the file was read again for this match. */
+  readonly sourceRetired?: true;
 }
 
 export interface RecallMemoryLinkQueryOptions {
@@ -69,6 +71,8 @@ export interface RecallMemoryLinkQueryOptions {
   readonly directions?: readonly ('incoming' | 'outgoing')[];
   readonly eligibility?: RecallEligibilityPolicy;
   readonly includeInactive?: boolean;
+  /** @internal Adds the archived and superseded memories that still supersede a seed. */
+  readonly includeRetiredSuperseders?: boolean;
   readonly limit?: number;
   /** @internal Bounds each seed lane independently before the fair global slice. */
   readonly limitPerSeed?: number;
@@ -407,8 +411,117 @@ export const selectRecallMemoryLinks = Effect.fn('recall.selectMemoryLinks')(fun
   );
   for (const omitted of ranked.slice(limit)) truncatedSeeds.add(omitted.requestedOrdinal);
   if (truncatedSeeds.size > 0) options.onSearchTruncated?.([...truncatedSeeds].sort((a, b) => a - b));
-  return EffectArray.map(ranked.slice(0, limit), ({laneRank: _laneRank, ...match}) => match);
+  return [
+    ...EffectArray.map(ranked.slice(0, limit), ({laneRank: _laneRank, ...match}) => match),
+    ...(options.includeRetiredSuperseders === true ? yield* selectRetiredSuperseders(sql, fs, seeds, options) : []),
+  ];
 });
+
+interface RetiredSupersederRow {
+  readonly source_memory_id: string;
+  readonly source_path: string;
+  readonly source_uri: string;
+  readonly target_locator_digest: string;
+  readonly target_memory_id: string;
+}
+
+const RETIRED_SUPERSEDER_READS_PER_SEED = 4;
+
+/**
+ * The archived or superseded memories that still supersede a seed. One is enough for each seed, and each is proved
+ * against its file. A seed is current again when it was saved after its superseder was retired, or when it supersedes
+ * that superseder itself: that is how a user restores a rule.
+ */
+const selectRetiredSuperseders = Effect.fn('recall.selectRetiredSuperseders')(function* (
+  sql: SqlClient.SqlClient,
+  fs: FileSystem.FileSystem,
+  seeds: readonly RecallMemoryLinkSeed[],
+  options: RecallMemoryLinkQueryOptions,
+) {
+  // An index of an older version has no table until its refresh ends.
+  const tables = yield* sql`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'retired_supersedes'`;
+  if (tables.length === 0) return [];
+  const now = yield* DateTime.nowAsDate;
+  const matches: RecallMemoryLinkMatch[] = [];
+  for (const batch of EffectArray.chunksOf(seeds, RECALL_MEMORY_LINK_QUERY_PARAMETER_BUDGET)) {
+    const rows = yield* sql.unsafe<RetiredSupersederRow>(
+      `WITH target AS MATERIALIZED (
+        SELECT id, memory_id, uri_locator_digest, MAX(recorded_at) OVER (PARTITION BY memory_id) AS recorded_at
+        FROM documents
+        WHERE memory_id IN (${EffectArray.join(
+          EffectArray.map(batch, () => '?'),
+          ', ',
+        )})
+      ), retired AS (
+        SELECT target.id AS target_id, target.memory_id AS target_memory_id, target.recorded_at AS target_recorded_at,
+          link.target_locator_digest, link.source_uri, link.source_path, link.source_memory_id, link.recorded_at
+        FROM target CROSS JOIN retired_supersedes AS link ON link.target_memory_id = target.memory_id
+        UNION ALL
+        SELECT target.id, target.memory_id, target.recorded_at,
+          link.target_locator_digest, link.source_uri, link.source_path, link.source_memory_id, link.recorded_at
+        FROM target CROSS JOIN retired_supersedes AS link
+          ON link.target_memory_id = '' AND link.target_locator_digest = target.uri_locator_digest
+        UNION ALL
+        SELECT target.id, target.memory_id, target.recorded_at,
+          link.target_locator_digest, link.source_uri, source.source_path, link.source_memory_id, source.recorded_at
+        FROM target CROSS JOIN memory_links AS link
+          ON link.target_memory_id = target.memory_id AND link.relation_type = 'supersedes'
+        CROSS JOIN documents AS source ON source.id = link.source_document_id
+        WHERE json_extract(source.candidate_json, '$.status') IN ('archived', 'superseded')
+      )
+      SELECT DISTINCT target_memory_id, target_locator_digest, source_uri, source_path, source_memory_id FROM retired
+      WHERE (target_recorded_at IS NULL OR recorded_at IS NULL OR recorded_at >= target_recorded_at)
+        AND NOT EXISTS (
+          SELECT 1 FROM memory_links AS restored
+          WHERE restored.source_document_id = target_id AND restored.relation_type = 'supersedes'
+            AND restored.target_memory_id = retired.source_memory_id
+        )
+      ORDER BY target_memory_id COLLATE BINARY, source_uri COLLATE BINARY`,
+      EffectArray.map(batch, seed => seed.memoryId),
+    );
+    const rowsByTarget = EffectArray.groupBy(rows, row => row.target_memory_id);
+    for (const seed of batch) {
+      for (const row of (rowsByTarget[seed.memoryId] ?? []).slice(0, RETIRED_SUPERSEDER_READS_PER_SEED)) {
+        const content = yield* fs.readFileString(row.source_path).pipe(Effect.orElseSucceed(() => ''));
+        const memory = parseMemoryDocument(row.source_uri, content);
+        if (
+          !canonicalMemoryLinkSourceMatches(row.source_uri, memory, options) ||
+          memory.metadata.memoryId !== row.source_memory_id ||
+          !retiredMemoryStillSupersedes(memory) ||
+          !memoryIsInValidWindow(memory, now)
+        )
+          continue;
+        const link = EffectArray.findFirst(
+          deriveIndexedRecallMemoryLinks(memory).links,
+          candidate =>
+            candidate.relationType === 'supersedes' &&
+            (row.target_locator_digest
+              ? candidate.targetLocatorDigest === row.target_locator_digest
+              : candidate.targetMemoryId === row.target_memory_id),
+        );
+        if (EffectOption.isNone(link)) continue;
+        matches.push({
+          direction: 'incoming',
+          relationOrdinal: link.value.relationOrdinal,
+          relationOrigin: link.value.relationOrigin,
+          relationType: 'supersedes',
+          requestedOrdinal: seed.requestedOrdinal,
+          sourceMemoryId: row.source_memory_id,
+          sourceRetired: true,
+          sourceUri: row.source_uri,
+          targetMemoryId: seed.memoryId,
+        });
+        break;
+      }
+    }
+  }
+  return matches;
+});
+
+/** An expired memory was right for a limited time only, so the memory that it superseded is current again. */
+export function retiredMemoryStillSupersedes(memory: MemoryRecord): boolean {
+  return memory.metadata.status === 'archived' || memory.metadata.status === 'superseded';
+}
 
 function canonicalMemoryLinkSourceMatches(
   uri: string,
@@ -458,7 +571,10 @@ function canonicalMemoryLinkSourceLifecycleIsSelected(
 }
 
 function canonicalMemoryLinkSourceIsCurrent(memory: MemoryRecord, now: Date): boolean {
-  if ((memory.metadata.status ?? 'active') !== 'active') return false;
+  return (memory.metadata.status ?? 'active') === 'active' && memoryIsInValidWindow(memory, now);
+}
+
+function memoryIsInValidWindow(memory: MemoryRecord, now: Date): boolean {
   const nowTime = now.getTime();
   const validFrom = memory.metadata.validFrom === undefined ? undefined : Date.parse(memory.metadata.validFrom);
   const validTo = memory.metadata.validTo === undefined ? undefined : Date.parse(memory.metadata.validTo);
