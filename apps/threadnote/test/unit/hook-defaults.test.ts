@@ -671,6 +671,40 @@ describe('hook defaults', () => {
   );
 
   example(
+    'uninstall names each hook file that it cannot read, and does not change it',
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const remove = (dryRun: boolean) =>
+        captureConsole(f.provide(removeManagedHooks(f.config, undefined, dryRun))).pipe(
+          Effect.map(result => result.output),
+        );
+      expect(yield* remove(false)).not.toContain('WARN');
+      const cut = (settings: JsonObject) => EffectString.slice(0, -1)(JSON.stringify(settings));
+      const broken = {
+        claude: cut(withThreadnoteHooks({})),
+        codex: cut(withCodexHooks({})),
+        cursor: cut(withCursorHooks({}, 'desktop')),
+      };
+      for (const client of ['claude', 'codex', 'cursor'] as const) {
+        for (const other of ['{"hooks":{}}', '{"model":"threadnote"}', '{broken']) {
+          yield* f.write(f.files[client], other);
+          expect(yield* remove(false)).not.toContain('WARN');
+        }
+        yield* f.write(f.files[client], broken[client]);
+        for (const dryRun of [true, false]) {
+          const output = yield* remove(dryRun);
+          expect(linesWith(output, 'WARN ')).toBe(1);
+          expect(output).toContain(f.files[client]);
+          // The command is gone after an uninstall.
+          expect(output).not.toMatch(/run:? `?threadnote/iu);
+        }
+        expect(yield* f.fs.readFileString(f.files[client])).toBe(broken[client]);
+        yield* f.fs.remove(f.files[client]);
+      }
+    }),
+  );
+
+  example(
     'reports the live hook states, and warns only about hooks that the automatic step should keep current',
     Effect.gen(function* () {
       const f = yield* fixture;
