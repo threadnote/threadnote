@@ -247,9 +247,25 @@ const setupCheckpointRoundtrip = (legacy: boolean, interrupted = false) =>
         ),
       ),
     ).toBe(!legacy);
+    let surfaceChanges = 0;
     const repeated = yield* f.run(
-      runSetupWith(f.config, adapter, {apply: true, cwd: repo, devSkills: true}, dependencies),
+      runSetupWith(
+        f.config,
+        adapter,
+        {apply: true, cwd: repo, devSkills: true},
+        {
+          ...dependencies,
+          ensureSurface: (_config, _adapter, _root, apply) =>
+            Effect.suspend(() => {
+              if (apply) surfaceChanges++;
+              return current();
+            }),
+          surfaceNeedsChange: () => Effect.succeed(true),
+        },
+      ),
     );
+    // A resumed setup runs the finished surface step again when --dev-skills must change the toolset.
+    expect(surfaceChanges).toBe(interrupted ? 1 : 0);
     if (legacy) {
       expect(repeated?.planHash).toBe(first?.planHash);
       expect(

@@ -2257,6 +2257,9 @@ describe('native task actions', () => {
 
       // A legitimate base advancement after P1 merges preserves the canonical ref/repository binding.
       yield* f.git(['update-ref', 'refs/remotes/origin/main', p1.headSha]);
+      // The merge can also delete the local branch of the phase; the view still gives the way to complete it.
+      yield* f.git(['branch', '-D', 'feature/one']);
+      recoveredP1 = yield* recoverHistoricalTaskWatch(f, 'native-run');
       const p1Merged = object(
         yield* runNativeTaskAction(f.config, {
           command: 'watch-pr',
@@ -2271,6 +2274,8 @@ describe('native task actions', () => {
         status: 'delivered',
         receipt: {phaseId: 'one', pr: {...p1.pr, state: 'merged'}, watch: {state: 'terminal'}},
       });
+      // Phase two names this branch as its base.
+      yield* f.git(['branch', 'feature/one', p1.headSha]);
       const afterP1Merge = yield* readNativeWorkflowState(f.config, 'native-run');
       expect(afterP1Merge?.state.cycle?.state.phases.one?.status).toBe('merged');
       expect(afterP1Merge?.state.cycle?.state.phases.one?.delivery?.pr?.baseRefBinding).toEqual(p1CanonicalBaseBinding);
@@ -3625,6 +3630,9 @@ describe('native task actions', () => {
           ).pipe(Effect.result),
         ).toMatchObject({failure: {code: 'finish-scope'}});
         expect(yield* f.fs.readFileString(f.statePath())).toBe(original);
+        // `gh pr merge --delete-branch` also deletes the local branch. Every proof of the merge applies without it.
+        yield* f.git(['checkout', '--detach']);
+        yield* f.git(['branch', '-D', 'feature/one']);
         for (const [overrides, code] of [
           [{state: 'open', merged: false}, 'pr-source-mismatch'],
           [{merged: false}, 'provider-pr-closed'],
@@ -3647,6 +3655,16 @@ describe('native task actions', () => {
         });
         expect(yield* f.fs.readFileString(f.statePath())).toBe(original);
         yield* f.git(['checkout', '--detach', advancedHead]);
+        // A branch that exists must stand between the reviewed head and the merged head.
+        for (const outside of [base, mergeCommit]) {
+          yield* f.git(['branch', '-f', 'feature/one', outside]);
+          expect(yield* finish({}, {}, true).pipe(Effect.flip)).toMatchObject({
+            code: 'source-drift',
+            message: expect.stringContaining('outside the reviewed range'),
+          });
+        }
+        expect(yield* f.fs.readFileString(f.statePath())).toBe(original);
+        yield* f.git(['branch', '-D', 'feature/one']);
         // No snapshot has the delivered source yet. HEAD is the delivered commit, so a background index of HEAD makes
         // one: the refusal is retryable, names the checkout, and repeats the request.
         const root = yield* f.fs.realPath(f.repo);

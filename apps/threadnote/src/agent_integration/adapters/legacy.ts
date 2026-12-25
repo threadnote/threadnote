@@ -59,8 +59,6 @@ const guidanceByAdapter: Readonly<Record<string, NonNullable<AgentAdapterDefinit
 
 function defineLegacyAgentAdapter(id: string, legacyClient: AgentClient): AgentAdapterDefinition {
   const receipt = (options: AgentAdapterActionOptions) => options.registry?.hosts[legacyClient] ?? undefined;
-  const install = (config: Parameters<AgentAdapterDefinition['actions']['install']>[0]) =>
-    runMcpInstall(config, legacyClient, {apply: false});
   const repair: AgentAdapterDefinition['actions']['repair'] = (config, adapter, options) =>
     Effect.gen(function* () {
       const current = receipt(options) ?? (yield* readAgentIntegrationRegistry(config))?.hosts[legacyClient];
@@ -68,6 +66,7 @@ function defineLegacyAgentAdapter(id: string, legacyClient: AgentClient): AgentA
         return yield* AgentAdapterActionError.make({
           message: `No receipt for ${adapter.catalog.id}; use agents install.`,
         });
+      const selectsCore = options.devSkills === true && current.mcp.toolset === 'coding';
       yield* runMcpInstall(
         config,
         legacyClient,
@@ -79,22 +78,21 @@ function defineLegacyAgentAdapter(id: string, legacyClient: AgentClient): AgentA
           project: current.mcp.cwd,
           scope: current.mcp.scope,
           setupLockHeld: options.setupLockHeld,
-          toolset: current.mcp.toolset,
+          toolset: selectsCore ? 'core' : current.mcp.toolset,
         },
-        'repair',
+        // A Codex repair does not write the toolset.
+        selectsCore && legacyClient === 'codex' ? 'setup' : 'repair',
       );
     });
   return {
     actions: {
       install: (config, _adapter, options) =>
-        options.apply
-          ? runMcpInstall(config, legacyClient, {
-              apply: true,
-              setupLockHeld: options.setupLockHeld,
-              toolset: options.toolset,
-              devSkills: options.devSkills,
-            })
-          : install(config),
+        runMcpInstall(config, legacyClient, {
+          apply: options.apply,
+          setupLockHeld: options.setupLockHeld,
+          toolset: options.toolset,
+          devSkills: options.devSkills,
+        }),
       remove: (_config, _adapter, _options) =>
         AgentAdapterActionError.make({
           message: 'Compatibility surfaces use threadnote uninstall for removal; per-surface removal is not available.',

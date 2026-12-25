@@ -9,7 +9,7 @@ import {readCodexCloudProfile, sameCloudIdentity} from '../codex/profile.js';
 import {readCursorCloudIdentityProfile, removedCursorCloudEnvironmentError} from '../cursor/profile.js';
 import {assertCursorCloudMemoryTeamsReady, resolveCursorCloudMemoryScope} from '../cursor/cloud.js';
 import {readTeamsFile, resolveTeam, shareTeamAccess} from '../share/core.js';
-import {gitValue} from '../utils.js';
+import {formatShellCommand, gitValue} from '../utils.js';
 import {
   portableKey,
   requiredText,
@@ -177,19 +177,35 @@ export const resolveWorkflowBinding = Effect.fn('workflowMemory.resolveBinding')
   return {...context, bindingId: yield* sha256Hex(stableJson(context))} satisfies WorkflowBinding;
 });
 
+/** The way on for a run whose checkout was removed: its binding accepts a new worktree at the same path. */
+export const recreateCheckout = (checkout: string) =>
+  `run ${formatShellCommand('git', ['worktree', 'add', checkout])} <branch> in the repository, with the branch of the ` +
+  `run or a commit that contains its work. If Git says that the path is already registered, first run ` +
+  `${formatShellCommand('git', ['worktree', 'remove', checkout])}. Then call it from there.`;
+
 /**
  * A run binds one checkout. When only the checkout differs, as in a linked worktree, name the bound checkout and the
- * parallel-phase route instead of the generic drift text.
+ * parallel-phase route instead of the generic drift text. When the bound checkout was removed, name the way to get it back.
  */
-export function checkoutDrift(current: WorkflowBinding, bound: WorkflowBinding): WorkflowMemoryError | undefined {
+export const checkoutDrift = Effect.fn('workflowMemory.checkoutDrift')(function* (
+  current: WorkflowBinding,
+  bound: WorkflowBinding,
+) {
   const rest = (binding: WorkflowBinding) => stableJson({...binding, bindingId: '', repo: ''});
   if (current.repo === bound.repo || rest(current) !== rest(bound)) return undefined;
+  const fs = yield* FileSystem.FileSystem;
+  if (!(yield* fs.exists(bound.repo).pipe(Effect.orElseSucceed(() => true))))
+    return workflowError(
+      'binding-drift',
+      `This run is bound to the checkout ${bound.repo}, which does not exist. If it moved, put a link to it at that path. ` +
+        `If it was removed, ${recreateCheckout(bound.repo)}`,
+    );
   return workflowError(
     'binding-drift',
     `This run is bound to the checkout ${bound.repo}; call it from there. To work on one phase in parallel from ` +
       'this checkout, start that phase as its own task with workflow_task_compact_start and cite the approved plan phase.',
   );
-}
+});
 
 export const verifyWorkflowBinding = Effect.fn('workflowMemory.verifyBinding')(function* (
   config: RuntimeConfig,
@@ -207,7 +223,7 @@ export const verifyWorkflowBinding = Effect.fn('workflowMemory.verifyBinding')(f
     binding.graphProject === undefined ? baseIdentity : {...baseIdentity, graphProject: binding.graphProject};
   const current = {...identity, bindingId: yield* sha256Hex(stableJson(identity))};
   if (stableJson(current) !== stableJson(binding)) {
-    const checkout = checkoutDrift(current, binding);
+    const checkout = yield* checkoutDrift(current, binding);
     if (checkout) return yield* checkout;
     return yield* workflowError(
       'binding-drift',

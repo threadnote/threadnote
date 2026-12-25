@@ -83,6 +83,15 @@ describe('native run storage moves', () => {
           expect(sibling).toMatchObject({code: 'binding-drift'});
           expect(sibling.message).toContain(f.repo);
           expect(sibling.message).toContain('workflow_task_compact_start');
+          // Without the bound checkout, "call it from there" is no way on: name the worktree command.
+          yield* f.fs.remove(f.repo);
+          for (const callerCwd of [linked, f.repo]) {
+            const removed = yield* view(callerCwd).pipe(Effect.flip);
+            expect(removed).toMatchObject({code: callerCwd === linked ? 'binding-drift' : 'workspace-not-found'});
+            expect(removed.message).toContain('git worktree add ');
+            expect(removed.message).toContain(f.repo);
+          }
+          yield* f.fs.symlink(movedRepo, f.repo);
           const copiedHome = f.path.join(f.root, 'copied-home');
           yield* f.fs.copy(movedHome, copiedHome);
           expect(yield* view(f.repo, {...f.config, agentContextHome: copiedHome}).pipe(Effect.result)).toMatchObject({

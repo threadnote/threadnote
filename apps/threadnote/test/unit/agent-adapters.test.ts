@@ -512,6 +512,36 @@ describe('agent catalog and adapter contracts', () => {
     ).pipe(TestClock.withLive, provideTestLayer(testLayer)),
   );
 
+  effectIt.effect('setup with workflow skills changes the coding toolset to core and keeps full', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-agent-toolset-'}));
+      const config = runtime(`${root}/.threadnote`);
+      const system = yield* SystemInfo;
+      yield* Effect.gen(function* () {
+        const setup = (surface: string, devSkills?: boolean, apply = true) =>
+          ensureSurface(config, getAgentAdapter(surface)!, root, apply, undefined, devSkills);
+        const toolset = (surface: string) =>
+          Effect.map(readAgentIntegrationRegistry(config), registry => registry?.surfaces?.[surface]?.mcp.toolset);
+        yield* setup('gemini-cli');
+        expect(yield* toolset('gemini-cli')).toBe('coding');
+        expect(yield* setup('gemini-cli', true, false)).toMatchObject({status: 'applied'});
+        expect(yield* toolset('gemini-cli')).toBe('coding');
+        yield* setup('gemini-cli', true);
+        expect(yield* toolset('gemini-cli')).toBe('core');
+        expect(yield* fs.readFileString(`${root}/.gemini/settings.json`)).toContain('"THREADNOTE_MCP_TOOLSET": "core"');
+        for (const devSkills of [true, undefined])
+          expect(yield* setup('gemini-cli', devSkills)).toMatchObject({status: 'already-current'});
+        expect(yield* toolset('gemini-cli')).toBe('core');
+
+        const qwen = getAgentAdapter('qwen-code')!;
+        yield* qwen.actions.install(config, qwen, {apply: true, toolset: 'full'});
+        yield* setup('qwen-code', true);
+        expect(yield* toolset('qwen-code')).toBe('full');
+      }).pipe(Effect.provideService(SystemInfo, SystemInfo.of({...system, homeDirectory: root})));
+    }).pipe(TestClock.withLive, provideTestLayer(testLayer)),
+  );
+
   effectIt.effect('aborts a conflict-aware write when the observed target changed', () =>
     Effect.scoped(
       Effect.gen(function* () {

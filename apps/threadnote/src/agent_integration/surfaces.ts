@@ -121,14 +121,15 @@ export function installJsonAgentSurface(
       const toolset = resolveAgentInstallToolset(undefined, peerToolset, options.devSkills);
       if (toolset !== plan.toolset) plan = yield* planAgentSurface(config, adapter, {...options, toolset}, previous);
     }
-    if (
-      EffectArray.some(
-        peers,
-        receipt => receipt.agentId !== adapter.catalog.agentId || receipt.mcp.toolset !== plan.toolset,
-      )
-    )
+    const other = EffectArray.findFirst(
+      peers,
+      receipt => receipt.agentId !== adapter.catalog.agentId || receipt.mcp.toolset !== plan.toolset,
+    );
+    if (other._tag === 'Some')
       return yield* AgentSurfaceError.make({
-        message: 'Shared MCP consumers require the same agent identity and toolset.',
+        message:
+          `${other.value.surfaceId} uses the same MCP entry with the ${other.value.mcp.toolset} toolset. Remove it with ` +
+          `threadnote agents remove ${other.value.surfaceId} --apply, run this command again, then install it again.`,
       });
     // The entry names this agent and this home, so Threadnote wrote it, also when its receipt is lost.
     if (current !== undefined && !isOwnedEntry(current, plan.adapter.catalog.agentId, config.agentContextHome)) {

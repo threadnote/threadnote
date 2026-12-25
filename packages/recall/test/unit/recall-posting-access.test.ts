@@ -8,11 +8,20 @@ import {describe, expect} from 'vitest';
 import {fcEffectProp} from '@threadnote/testing/fast-check-property';
 import type {RecallEligibilityPolicy} from '@threadnote/recall/eligibility';
 import {postingLexicalScore} from '@threadnote/recall/index/lexical';
-import {selectRecallQueryTermStatistics, selectTopRecallPostingsByTerms} from '@threadnote/recall/index/selection';
+import {
+  recallSelectionHasDocuments,
+  selectRecallDocumentRowsByMemoryIds,
+  selectRecallDocumentSample,
+  selectRecallQueryTermStatistics,
+  selectTopRecallPostingsByTerms,
+} from '@threadnote/recall/index/selection';
 import type {RecallCorpusStatistics} from '@threadnote/recall/rank';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
+import {createRecallIdentityConflictLoader} from '../../src/index/identity.js';
+import {readyRecallSelectionPolicy} from '../../src/index/read_policy.js';
+import {initializeRecallDatabase} from '../../src/index/schema.js';
 
 const root = 'threadnote://user/allowed/memories';
 const terms = ['alpha', 'beta'];
@@ -45,6 +54,103 @@ const generatedRow = fc.record({
 });
 
 describe('recall posting access cost', () => {
+  effectIt.effect('uses the preference index only for scoped statistics with few eligible documents', () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* initializeRecallDatabase(sql);
+      // Simulate an existing v15 index with both legacy and projectless preferences.
+      yield* sql.unsafe('DROP INDEX documents_legacy_preference');
+      yield* sql.unsafe(`INSERT INTO documents (uri, project, approved_authoritative, source_path, source_size,
+          uri_locator_digest, logical_key, document_length, memory_links_truncated, candidate_json) VALUES
+        ('p', 'p', 1, 'p', 1, '', 'p', 1, 0, '{"kind":"durable"}'),
+        ('q', 'q', 1, 'q', 1, '', 'q', 2, 0, '{"kind":"durable"}'),
+        ('legacy', 'style', 1, 'legacy', 1, '', 'legacy', 4, 0, '{"kind":"preference"}'),
+        ('global', NULL, 1, 'global', 1, '', 'global', 8, 0, '{"kind":"preference"}')`);
+      yield* sql.unsafe(`WITH RECURSIVE filler(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM filler WHERE i < 28)
+        INSERT INTO documents (uri, project, approved_authoritative, source_path, source_size, uri_locator_digest,
+          logical_key, document_length, memory_links_truncated, candidate_json)
+        SELECT 'r' || i, 'r', 1, 'r', 1, '', 'r' || i, 1, 0, '{"kind":"durable"}' FROM filler`);
+      yield* initializeRecallDatabase(sql);
+      expect(yield* sql.unsafe('PRAGMA busy_timeout')).toEqual([{timeout: 5000}]);
+      const {observed, captured} = observeQueries(sql);
+      const policy = (projects: readonly string[]) =>
+        readyRecallSelectionPolicy({
+          kind: 'candidate-policy',
+          authority: 'any',
+          projects: {mode: 'allow-projects-and-projectless', projects},
+        });
+      const eligibility = policy(['p']);
+      const corpus = {...modelStatistics([]), documentCount: 32};
+      const statistics = (selected = eligibility) =>
+        selectRecallQueryTermStatistics(observed, ['alpha'], corpus, {eligibility: selected});
+      const broad = policy(['p', 'r']);
+      expect(yield* statistics()).toMatchObject({documentCount: 3, totalDocumentLength: 13});
+      expect(yield* statistics(broad)).toMatchObject({documentCount: 31, totalDocumentLength: 41});
+      expect(
+        yield* selectRecallQueryTermStatistics(observed, ['alpha'], corpus, {eligibility, project: 'p'}),
+      ).toMatchObject({documentCount: 1, totalDocumentLength: 1});
+      const usesPreferenceIndex = Effect.fn('test.usesPreferenceIndex')(function* <A, E>(
+        read: () => Effect.Effect<A, E>,
+      ) {
+        captured.length = 0;
+        yield* read();
+        const plans = yield* Effect.forEach(captured, query => queryPlan(sql, query));
+        return EffectArray.some(EffectArray.flatten(plans), row => /documents_legacy_preference/.test(row.detail));
+      });
+      // With only a few identifiers SQLite prefers the memory identity index over any project index.
+      const memoryIds = EffectArray.makeBy(100, index => `tn_${index}`);
+      expect({
+        selectiveStatistics: yield* usesPreferenceIndex(() => statistics()),
+        broadStatistics: yield* usesPreferenceIndex(() => statistics(broad)),
+        sample: yield* usesPreferenceIndex(() => selectRecallDocumentSample(observed, {eligibility, limit: 10})),
+        memoryIds: yield* usesPreferenceIndex(() =>
+          selectRecallDocumentRowsByMemoryIds(observed, memoryIds, undefined, eligibility),
+        ),
+        siblingPresence: yield* usesPreferenceIndex(() =>
+          recallSelectionHasDocuments(observed, {eligibility, workspaceScope: 'a', workspaceScopeMode: 'sibling'}),
+        ),
+        identityConflicts: yield* usesPreferenceIndex(() =>
+          createRecallIdentityConflictLoader(observed)(undefined, eligibility, memoryIds),
+        ),
+      }).toEqual({
+        selectiveStatistics: true,
+        broadStatistics: false,
+        sample: false,
+        memoryIds: false,
+        siblingPresence: false,
+        identityConflicts: false,
+      });
+      yield* sql.unsafe(`UPDATE documents SET candidate_json = '{"kind":"durable"}' WHERE uri = 'legacy'`);
+      expect(yield* statistics()).toMatchObject({documentCount: 2, totalDocumentLength: 9});
+    }).pipe(withDatabase),
+  );
+
+  effectIt.effect('requests a rebuild when a legacy row contains malformed JSON during index creation', () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* initializeRecallDatabase(sql);
+      yield* sql.unsafe('DROP INDEX documents_legacy_preference');
+      yield* sql.unsafe(`INSERT INTO documents (uri, approved_authoritative, source_path, source_size, uri_locator_digest, logical_key,
+          document_length, memory_links_truncated, candidate_json) VALUES ('bad', 0, 'bad', 1, '', 'bad', 1, 0, '{')`);
+      const error = yield* Effect.flip(initializeRecallDatabase(sql));
+      expect(error._tag).toBe('RecallIndexSchemaIncompatible');
+    }).pipe(withDatabase),
+  );
+
+  effectIt.effect('propagates other SQL errors from the preference index creation', () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* initializeRecallDatabase(sql);
+      yield* sql.unsafe('DROP INDEX documents_legacy_preference');
+      yield* sql.unsafe('CREATE TABLE documents_legacy_preference (id INTEGER)');
+      const error = yield* Effect.flip(initializeRecallDatabase(sql));
+      expect(error).toMatchObject({
+        _tag: 'SqlError',
+        reason: {cause: {message: 'there is already a table named documents_legacy_preference'}},
+      });
+    }).pipe(withDatabase),
+  );
+
   effectIt.effect('uses sparse global terms for a broad authorized corpus without a URI range scan', () =>
     Effect.gen(function* () {
       const documents = fixtureDocuments(200, 24);

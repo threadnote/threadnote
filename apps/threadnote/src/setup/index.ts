@@ -38,7 +38,12 @@ import {
 } from './contract.js';
 import {createSetupPlan, renderSetupPlan} from './planner.js';
 import {withSetupMutationLock} from './lock.js';
-import {productionSetupDependencies, resolveSetupRuntimeConfig, setupRepositorySourceHash} from './runtime.js';
+import {
+  productionSetupDependencies,
+  resolveSetupRuntimeConfig,
+  setupRepositorySourceHash,
+  workflowSetupDependencies,
+} from './runtime.js';
 import {isPersonalThreadnoteHome} from '../mcp/install.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -95,6 +100,8 @@ export interface SetupOperationOutcome {
 export interface SetupOrchestratorDependencies<R> {
   /** Production public composition; omitted for custom core-only orchestrators. */
   readonly workflowSetup?: boolean;
+  /** Whether a current surface must still change, so that a resumed setup does not skip it. */
+  readonly surfaceNeedsChange?: (config: RuntimeConfig, adapter: AgentAdapter) => Effect.Effect<boolean, unknown, R>;
   readonly contextBrief: (
     config: RuntimeConfig,
     projectRoot: string,
@@ -157,7 +164,12 @@ export const runSetup = Effect.fn('setup.run')(function* (
   adapter: AgentAdapter,
   options: RunSetupOptions,
 ) {
-  return yield* runSetupWith(yield* resolveSetupRuntimeConfig(config), adapter, options, productionSetupDependencies);
+  return yield* runSetupWith(
+    yield* resolveSetupRuntimeConfig(config),
+    adapter,
+    options,
+    options.devSkills === true ? workflowSetupDependencies : productionSetupDependencies,
+  );
 });
 
 /**
@@ -676,7 +688,7 @@ const applySetupPlan = Effect.fn('setup.applyPlan')(function* <R>(
       if (
         ['applied', 'already-current', 'verified'].includes(existing.status) &&
         !replaysCheck &&
-        !(yield* setupItemIsMissing(config, adapter, plan, operation, dependencies))
+        !(yield* setupItemIsOutdated(config, adapter, plan, operation, dependencies))
       )
         continue;
       if (operation.reversible) {
@@ -764,8 +776,11 @@ const applySetupPlan = Effect.fn('setup.applyPlan')(function* <R>(
   );
 });
 
-/** Whether an item of an earlier run is gone: `threadnote uninstall`, a person or an older version can remove it. */
-function setupItemIsMissing<R>(
+/**
+ * Whether an item of an earlier run is gone or must change: `threadnote uninstall`, a person or an older version can
+ * remove it, and `--dev-skills` changes the toolset of a surface.
+ */
+function setupItemIsOutdated<R>(
   config: RuntimeConfig,
   adapter: AgentAdapter,
   plan: SetupPlanV1,
@@ -773,12 +788,15 @@ function setupItemIsMissing<R>(
   dependencies: SetupOrchestratorDependencies<R>,
 ) {
   if (kind !== 'manifest.ensure' && kind !== 'surface.ensure' && kind !== 'surface.hooks') return Effect.succeed(false);
-  return Effect.map(
+  const missing = Effect.map(
     dependencies.inspectReversible(config, adapter, plan.projectRoot, kind, plan.scope),
     // The inspection of a manifest does not compare its content.
     ({ownership, status}) =>
       kind === 'manifest.ensure' ? ownership === 'setup-created' : status !== 'already-current',
   );
+  return kind === 'surface.ensure' && dependencies.surfaceNeedsChange
+    ? Effect.zipWith(missing, dependencies.surfaceNeedsChange(config, adapter), (gone, changes) => gone || changes)
+    : missing;
 }
 
 type WorkflowSetupServices =
