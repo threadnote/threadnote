@@ -50,11 +50,14 @@ export const makeAppleToolSpawner = Effect.gen(function* () {
       Effect.orElseSucceed(() => command),
     );
     if (started !== path.join(APPLE_TOOL_FOLDER, tool)) return false;
-    // Any other place, such as an Xcode.app in DEVELOPER_DIR. xcode-select knows it and opens no dialog.
+    // Any other place, such as an Xcode.app in DEVELOPER_DIR. xcode-select knows it and opens no dialog. The limit is
+    // below the 5 seconds of callers that look for a program, so the refused file never looks like a slow program.
     const folder = yield* spawner
-      .string(ChildProcess.make('/usr/bin/xcode-select', ['-p'], {env: options.env, stdin: 'ignore'}))
+      .string(
+        ChildProcess.make('/usr/bin/xcode-select', ['-p'], {env: options.env, stdin: 'ignore', forceKillAfter: 500}),
+      )
       .pipe(
-        Effect.timeout(5000),
+        Effect.timeout(2000),
         Effect.map(EffectString.trim),
         Effect.orElseSucceed(() => ''),
       );

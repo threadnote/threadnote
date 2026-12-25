@@ -45,10 +45,11 @@ const started = Effect.fn('test.started')(function* (
       }),
     ),
   );
-  const result = yield* CommandExecutor.use(commands => commands.execute(command, [], {allowFailure: true, env})).pipe(
+  const error = yield* CommandExecutor.use(commands => commands.execute(command, [], {env})).pipe(
     Effect.provide(executor),
+    Effect.flip,
   );
-  return {programs, stderr: result.stderr};
+  return {programs, error};
 });
 
 const stub = '/usr/bin/git';
@@ -68,7 +69,9 @@ effectIt.layer(base)(it => {
       ] as const) {
         const result = yield* started(command, env, [stub, '/shims/git']);
         expect(result.programs).toEqual(asked);
-        expect(result.stderr).toContain('xcode-select --install');
+        // Not a timeout: a caller can use a program that is only slow.
+        expect(result.error._tag).toBe('CommandSpawnFailed');
+        expect(result.error.message).toContain('xcode-select --install');
       }
     }),
   );
