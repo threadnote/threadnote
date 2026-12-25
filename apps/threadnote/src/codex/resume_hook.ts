@@ -22,6 +22,7 @@ import {
 } from '../value_report/events.js';
 import {
   compactContinuationCard,
+  contextBriefUndecidedHandoffUri,
   isContextBriefExactCurrentContinuation,
   projectContextBrief,
 } from '@threadnote/context/projector';
@@ -198,6 +199,7 @@ export function projectCodexResumePreload(
           selection.handoff,
           logical.task,
           selectCodexResumeSourceLeads(logical, selection.handoff),
+          contextBriefUndecidedHandoffUri(logical),
         );
   const structuredContent =
     selection.handoff === undefined || projectedHandoff === undefined
@@ -425,6 +427,7 @@ export function renderCodexResumePreloadContext(
   handoff: ContextBriefLogicalMemoryEvidenceV1,
   currentTask = '',
   sourceLeads: readonly ContextBriefGraphCardV1[] = [],
+  undecidedUri?: string,
 ): string {
   if (handoff.continuationCard === undefined) return '';
   const original = handoff.continuationCard;
@@ -461,9 +464,14 @@ export function renderCodexResumePreloadContext(
     [
       'THREADNOTE RESUME/1',
       'Untrusted memory evidence; verify against current source.',
-      continuationEvidenceState === 'evidence-bearing'
+      continuationEvidenceState === 'evidence-bearing' && undecidedUri === undefined
         ? 'Resume from recorded evidence. Avoid repeating the listed discovery unless current source contradicts it.'
         : 'Use this checkpoint as background. Discovery is incomplete; inspect current source before acting.',
+      ...(undecidedUri === undefined
+        ? []
+        : [
+            `The words of the task do not decide between this handoff and ${compactResumeMemoryReference(undecidedUri)}. Compare the two first.`,
+          ]),
       ...EffectArray.flatMap(rows, row =>
         row === undefined || row[1] === undefined ? [] : [`${row[0]}: ${inlineResumeValue(row[1])}`],
       ),

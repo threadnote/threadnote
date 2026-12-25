@@ -244,6 +244,7 @@ describe('Context Brief memory order', () => {
         ['Continue to export the refunds', 'refunds'],
         ['Continue the session start work', 'session-start'],
         ['Continue the work on `f/next`.', 'shop-next-step'],
+        ['Continue on `f/next`, not the refunds', 'shop-next-step'],
       ] as const) {
         const {byBranch, topics} = yield* resume(task);
         expect({byBranch, first: topics[0]}, task).toEqual({byBranch: false, first: topic});

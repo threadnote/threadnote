@@ -207,6 +207,7 @@ const candidate = Schema.Struct({
     ).check(Schema.isMaxLength(64)),
   ),
   lexicallySelected: optional(Schema.Literal(true)),
+  branchSelected: optional(Schema.Literal(true)),
   citationErrorCount: count,
   topicMaintenance: optional(
     Schema.Struct({

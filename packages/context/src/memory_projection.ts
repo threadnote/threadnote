@@ -54,6 +54,22 @@ export function isContextBriefExactCurrentContinuation(memory: ContextBriefMemor
   );
 }
 
+/**
+ * The address of another handoff that fits a resume task about as well as the first one. The planner gives such a
+ * conflict one address. Memories of one topic that disagree have two or more.
+ */
+export function contextBriefUndecidedHandoffUri(
+  brief: Pick<ContextBriefLogicalResultV1, 'mode' | 'stalenessAndConflicts'>,
+): string | undefined {
+  if (brief.mode !== 'resume') return undefined;
+  return EffectOption.getOrUndefined(
+    EffectArray.findFirst(
+      brief.stalenessAndConflicts,
+      issue => issue.kind === 'candidate-conflict' && issue.uris.length === 1,
+    ),
+  )?.uris[0];
+}
+
 export function contextBriefResumeFocusUri(
   logical: Pick<ContextBriefLogicalResultV1, 'activeHandoffs' | 'durableDecisions' | 'mode' | 'stalenessAndConflicts'>,
 ): string | undefined {
@@ -123,6 +139,7 @@ export function deriveContextBriefEvidenceState(input: {
     [...input.logical.activeHandoffs, ...input.logical.durableDecisions],
     memory => memory.freshness === 'unknown',
   );
+  const undecidedHandoff = contextBriefUndecidedHandoffUri(input.logical) !== undefined;
   if (input.logical.graph.codeGraphOff === true) {
     if (retainedMemories.length === 0) {
       if (contextBriefMemoryWasNotRead(input.logical.coverage.gaps)) return 'degraded';
@@ -132,7 +149,7 @@ export function deriveContextBriefEvidenceState(input: {
     const continued =
       input.logical.mode !== 'resume' ||
       EffectArray.some(retainedMemories, memory => memory.continuationCard !== undefined);
-    return continued && !uncheckedMemory && EffectArray.every(input.gaps, isContextBriefLexicalGap)
+    return continued && !uncheckedMemory && !undecidedHandoff && EffectArray.every(input.gaps, isContextBriefLexicalGap)
       ? 'sufficient'
       : 'partial';
   }
@@ -174,6 +191,7 @@ export function deriveContextBriefEvidenceState(input: {
     (requiresSource && (input.logical.sourceDetail === true ? (input.sources?.length ?? 0) : 0) === 0) ||
     (requiresContinuation && !hasContinuation) ||
     uncheckedMemory ||
+    undecidedHandoff ||
     mandatoryGap
   ) {
     return 'partial';

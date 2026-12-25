@@ -138,6 +138,7 @@ export function assembleContextBriefMemoryEvidence(input: {
     const coarse = classifyMemoryFreshness(candidate.sourceCommit, input.resolvedSnapshots);
     const {
       actionCard: privateActionCard,
+      branchSelected: _privateBranchSelected,
       citationErrorCount,
       codeCitations: _privateCodeCitations,
       codeLinkMatches: _privateCodeLinkMatches,
@@ -192,16 +193,23 @@ export function assembleContextBriefMemoryEvidence(input: {
     memory => memory.selectionBasis === 'code-citation',
   ).length;
   const durableDecisions = stableMemories(EffectArray.filter(memories, memory => memory.kind === 'durable'));
-  const handoffs = prioritizeHandoffs(
+  const {handoffs, undecidedHandoff} = prioritizeHandoffs(
     EffectArray.filter(memories, memory => memory.kind === 'handoff'),
     input.mode,
     input.task,
+    new Set(
+      EffectArray.map(
+        EffectArray.filter(input.memory.candidates, candidate => candidate.branchSelected === true),
+        candidate => candidate.uri,
+      ),
+    ),
   );
   return {
     memories,
     changedPaths,
     durableDecisions,
     handoffs,
+    ...(undecidedHandoff === undefined ? {} : {undecidedHandoff}),
     validatedCodeLinkedMemories,
     gaps: [
       ...(memories.length === 0 ? ['no-relevant-active-memory'] : []),
@@ -240,6 +248,7 @@ export function assembleContextBriefLogicalResult(input: {
     memories,
     durableDecisions,
     handoffs,
+    undecidedHandoff,
     validatedCodeLinkedMemories,
     gaps: memoryGaps,
   } = assembleContextBriefMemoryEvidence({
@@ -249,7 +258,7 @@ export function assembleContextBriefLogicalResult(input: {
     mode: input.plan.mode,
     task: input.plan.task,
   });
-  const issues = contextIssues(memories, changedPaths);
+  const issues = contextIssues(memories, changedPaths, undecidedHandoff);
   const procedureGaps = stableUnique(input.verifiedProcedureGaps ?? []);
   const generalGaps = EffectArray.filter(
     stableUnique([
@@ -364,25 +373,40 @@ function stableMemories(memories: readonly ContextBriefMemoryEvidenceV1[]): read
   );
 }
 
+/**
+ * A resume brief first takes the handoff that the branch chose, then the best fit to the words of the task. The
+ * freshness and the form of a handoff decide only between equal fits. `undecidedHandoff` fits the task about as well as
+ * the first one. The task field of a card can add two thirds to the fit of a topic, so half of the best fit is close.
+ */
 function prioritizeHandoffs(
   memories: readonly ContextBriefMemoryEvidenceV1[],
   mode: ContextBriefPlanV1['mode'],
   task: string,
-): readonly ContextBriefMemoryEvidenceV1[] {
-  const priority = (memory: ContextBriefMemoryEvidenceV1): number =>
-    mode === 'resume' && memory.freshness === 'fresh' && memory.continuationCard !== undefined ? 0 : 1;
-  return EffectArray.map(
+  branchSelected: ReadonlySet<string>,
+): {
+  readonly handoffs: readonly ContextBriefMemoryEvidenceV1[];
+  readonly undecidedHandoff?: ContextBriefMemoryEvidenceV1;
+} {
+  if (mode !== 'resume') return {handoffs: stableMemories(memories)};
+  const byBranch = (memory: ContextBriefMemoryEvidenceV1): number => (branchSelected.has(memory.uri) ? 0 : 1);
+  const fit = (memory: ContextBriefMemoryEvidenceV1): number => contextBriefResumeTaskAlignmentScore(task, memory);
+  const form = (memory: ContextBriefMemoryEvidenceV1): number =>
+    memory.freshness === 'fresh' && memory.continuationCard !== undefined ? 0 : 1;
+  const handoffs = EffectArray.map(
     [...memories].sort(
       (left, right) =>
-        priority(left) - priority(right) ||
-        (mode === 'resume'
-          ? contextBriefResumeTaskAlignmentScore(task, right) - contextBriefResumeTaskAlignmentScore(task, left)
-          : 0) ||
+        byBranch(left) - byBranch(right) ||
+        fit(right) - fit(left) ||
+        form(left) - form(right) ||
         left.rank - right.rank ||
         compareText(left.uri, right.uri),
     ),
     (memory, rank) => ({...memory, rank}),
   );
+  const [first, second] = handoffs;
+  return second === undefined || byBranch(first) === 0 || 2 * fit(second) < fit(first)
+    ? {handoffs}
+    : {handoffs, undecidedHandoff: second};
 }
 
 const headCommitOf = ({resolvedSnapshots: [checkout]}: ContextBriefGraphEvidenceV1) =>
@@ -452,8 +476,18 @@ const namesNoCode = (memory: ContextBriefMemoryEvidenceV1): boolean =>
 function contextIssues(
   memories: readonly ContextBriefMemoryEvidenceV1[],
   changedPaths: ReadonlyMap<string, readonly string[]>,
+  undecidedHandoff: ContextBriefMemoryEvidenceV1 | undefined,
 ): readonly ContextBriefContextIssueV1[] {
   const issues: ContextBriefContextIssueV1[] = [];
+  if (undecidedHandoff !== undefined) {
+    issues.push({
+      id: issueId('candidate-conflict', [undecidedHandoff.uri]),
+      kind: 'candidate-conflict',
+      rank: issues.length,
+      summary: 'The words of the task do not decide between the first handoff and this one.',
+      uris: [undecidedHandoff.uri],
+    });
+  }
   for (const memory of memories) {
     if ((memory.citationErrorCount ?? 0) > 0) {
       issues.push({

@@ -181,7 +181,7 @@ describe('Context Brief continuation contracts', () => {
               return [exactCitationValidation(freshCited.uri, freshCited.codeCitations[0].id, citedPath)];
             }),
         },
-        {...request('resume'), task: 'Continue the automated-context two-arm canary.'},
+        {...request('resume'), task: 'Continue the last work.'},
       );
 
       expect(result.structuredContent.activeHandoffs[0]?.uri).toBe(freshCited.uri);
@@ -248,7 +248,7 @@ describe('Context Brief continuation contracts', () => {
                 },
               ]),
           },
-          {...request('resume'), task: 'Continue the automated-context two-arm canary.'},
+          {...request('resume'), task: 'Continue the last work.'},
         );
         expect(result.structuredContent.activeHandoffs[0]?.uri).toBe(fresh.uri);
         expect(observedPlans.at(-1)).toEqual([citedPath]);
@@ -324,7 +324,7 @@ describe('Context Brief continuation contracts', () => {
               return projectContextBrief(logical, maximumEstimatedTokens, responseFormat);
             }),
         },
-        {...request('resume'), task: 'Continue the automated-context two-arm canary.'},
+        {...request('resume'), task: 'Continue the last work.'},
       );
       expect(plans).toEqual([[], [citedPath]]);
       expect(validationCalls).toBe(2);
@@ -404,7 +404,7 @@ describe('Context Brief continuation contracts', () => {
     }),
   );
 
-  effectIt.effect('keeps a fresh actionable continuation ahead of aligned stale and topic-only handoffs', () =>
+  effectIt.effect('lets the freshness and the form of a handoff decide only between equal fits to the task', () =>
     Effect.gen(function* () {
       const fresh = {
         ...handoff(),
@@ -429,22 +429,100 @@ describe('Context Brief continuation contracts', () => {
         topic: 'automated-context-two-arm-canary',
         uri: 'threadnote://user/test/memories/handoffs/active/threadnote/topic-only.md',
       };
-      const result = yield* compileContextBriefWith(
-        {
-          graphEvidence: () => Effect.succeed(graph(true)),
-          memoryEvidence: () =>
-            Effect.succeed({
-              ...emptyMemory(),
-              candidates: [staleAligned, topicOnly, fresh],
-              consideredCandidates: 3,
-            }),
-        },
-        {...request('resume'), task: 'Continue the automated-context two-arm canary.'},
-      );
+      const first = (task: string) =>
+        compileContextBriefWith(
+          {
+            graphEvidence: () => Effect.succeed(graph(true)),
+            memoryEvidence: () =>
+              Effect.succeed({
+                ...emptyMemory(),
+                candidates: [staleAligned, topicOnly, fresh],
+                consideredCandidates: 3,
+              }),
+          },
+          {...request('resume'), task},
+        ).pipe(Effect.map(({structuredContent}) => structuredContent.activeHandoffs[0]?.uri));
 
-      expect(result.structuredContent.activeHandoffs[0]?.uri).toBe(fresh.uri);
+      expect(yield* first('Continue the automated-context two-arm canary.')).toBe(staleAligned.uri);
+      expect(yield* first('Continue the last work.')).toBe(fresh.uri);
     }),
   );
+
+  it('resumes with the handoff that the task names, whatever its form', () => {
+    const [older, newer] = EffectArray.map(
+      [
+        ['invoice-export', 'task: fix the invoice export\nnext_step: write the CSV test'],
+        ['invoice-import', '## Task\nMake the invoice import accept XML\n\n## Next step\nRun the migration on staging'],
+      ],
+      ([topic, body], rank) => ({
+        ...handoff(),
+        codeCitations: [{...fileCitation('a.ts'), id: `citation-${topic}`}],
+        continuationCard: parseContextBriefContinuationCard(body),
+        excerpt: body,
+        rank,
+        topic,
+        uri: `threadnote://user/test/memories/handoffs/active/app/${topic}.md`,
+      }),
+    );
+    const resume = (task: string, candidates = [older, newer], budgetTokens = 1_250) => {
+      const {structuredContent, text} = projectContextBrief(
+        assembleContextBriefLogicalResult({
+          graph: {...graph(false), cards: [], codeGraphOff: true, contracts: [], gaps: []},
+          memory: {
+            ...emptyMemory(),
+            candidates,
+            citationValidations: EffectArray.map(candidates, ({codeCitations, uri}) =>
+              exactCitationValidation(uri, codeCitations[0].id, 'a.ts'),
+            ),
+          },
+          observedAt: '2026-12-25T00:00:00.000Z',
+          plan: planContextBrief({...request('resume', 'compact', budgetTokens), task}),
+        }),
+        budgetTokens,
+        'agent',
+      );
+      return {
+        first: structuredContent.activeHandoffs[0]?.topic,
+        namesOther: EffectString.includes('do not decide between the first handoff and this one')(text),
+        state: structuredContent.evidenceState,
+        strong: /exact current handoff|Skip broad discovery/u.test(text),
+        text,
+      };
+    };
+    for (const task of ['invoice-import', 'continue the invoice import'])
+      expect(resume(task), task).toMatchObject({
+        first: 'invoice-import',
+        namesOther: false,
+        state: 'partial',
+        strong: false,
+      });
+    expect(resume('continue the invoice export')).toMatchObject({
+      first: 'invoice-export',
+      namesOther: false,
+      state: 'sufficient',
+      strong: true,
+    });
+    // The words fit both or none, so the form decides, and the brief names the other one.
+    for (const task of ['continue the invoice work', 'continue the last work']) {
+      const undecided = resume(task);
+      expect(undecided, task).toMatchObject({
+        first: 'invoice-export',
+        namesOther: true,
+        state: 'partial',
+        strong: false,
+      });
+      expect(undecided.text).toContain(newer.uri);
+      expect(undecided.text).toContain('Task: fix the invoice export');
+    }
+    expect(resume('continue the last work', [older, newer], 800)).toMatchObject({namesOther: true, strong: false});
+    expect(resume('continue the last work', [older])).toMatchObject({state: 'sufficient', strong: true});
+    // One word is a fit when it is the whole topic.
+    const renamed = [older, {...newer, topic: 'imports'}];
+    expect(resume('continue the imports', renamed)).toMatchObject({first: 'imports', namesOther: false});
+    // A handoff that the branch chose stays first, also when the words fit another one.
+    const byBranch = [older, {...newer, branchSelected: true as const}];
+    expect(resume('continue the invoice export', byBranch)).toMatchObject({first: 'invoice-import', namesOther: false});
+  });
 
   it('projects labeled handoff fields, ignores fenced labels, and omits absolute paths', () => {
     expect(

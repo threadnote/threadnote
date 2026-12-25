@@ -124,7 +124,11 @@ export {
   projectContextBriefAgentView,
 } from './projection_view.js';
 
-export {isContextBriefExactCurrentContinuation, isContextBriefGraphOnlyGap} from './memory_projection.js';
+export {
+  contextBriefUndecidedHandoffUri,
+  isContextBriefExactCurrentContinuation,
+  isContextBriefGraphOnlyGap,
+} from './memory_projection.js';
 
 export {renderContextBriefAgentViewText, renderContextBriefText} from './agent_view_text.js';
 

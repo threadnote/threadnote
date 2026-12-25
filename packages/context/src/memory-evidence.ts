@@ -785,7 +785,10 @@ export function contextBriefResumeTaskAlignmentScore(
       score += field.weight * 3;
     }
   }
-  return matchedPhrases > 0 || matchedWords.size >= 2 ? score : 0;
+  // One word is enough only when it is the whole topic.
+  const topicWords = [...fields[0].terms.words];
+  const namesTopic = topicWords.length > 0 && EffectArray.every(topicWords, word => query.words.has(word));
+  return matchedPhrases > 0 || matchedWords.size >= 2 || namesTopic ? score : 0;
 }
 
 function resumeAlignmentTerms(value: string): {

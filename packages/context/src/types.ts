@@ -404,6 +404,8 @@ export interface ContextBriefMemoryCandidateV1 {
   readonly codeLinkMatches?: readonly ContextBriefCodeLinkMatchV3[];
   /** @internal Preserves topical admission when a reverse selector later fails validation. */
   readonly lexicallySelected?: true;
+  /** @internal The branch chose this handoff, so the words of the task do not order it. */
+  readonly branchSelected?: true;
   readonly citationErrorCount: number;
   readonly topicMaintenance?: ContextBriefTopicMaintenanceV1;
   /** @internal Enrollment whose canonical manifest cannot be validated. */
@@ -474,7 +476,12 @@ export interface ContextBriefContinuationCardV1 {
 
 export interface ContextBriefMemoryEvidenceV1 extends Omit<
   ContextBriefMemoryCandidateV1,
-  'citationErrorCount' | 'codeCitations' | 'codeLinkMatches' | 'lexicallySelected' | 'topicMaintenanceInvalid'
+  | 'branchSelected'
+  | 'citationErrorCount'
+  | 'codeCitations'
+  | 'codeLinkMatches'
+  | 'lexicallySelected'
+  | 'topicMaintenanceInvalid'
 > {
   readonly continuationCard?: ContextBriefContinuationCardV1;
   readonly citationErrorCount?: number;

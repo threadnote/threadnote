@@ -336,7 +336,7 @@ export const retrieveContextBriefMemoryEvidence = Effect.fn('contextBrief.retrie
       ? read.candidates
       : EffectArray.map(
           [
-            handoff,
+            {...handoff, branchSelected: true as const},
             ...EffectArray.filter(
               read.candidates,
               ({kind, uri}) => uri !== handoff.uri && (namedHandoff !== undefined || kind !== 'handoff'),
