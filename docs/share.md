@@ -24,7 +24,7 @@ Only active durable memories are publishable. Handoffs and preferences stay loca
 
 Before a publish, the scrubber looks for forms that it knows, and refuses the text when it finds one:
 
-- private keys, bearer and basic headers, JWTs, and passwords in web addresses;
+- private keys, authorization headers (bearer, basic, digest, token and others), JWTs, and passwords in web addresses;
 - tokens with the form of a known service, such as AWS, GitHub, GitLab, Google, Stripe, Slack, Discord, npm, PyPI,
   Hugging Face, DigitalOcean and Linear;
 - `password: <value>` or `password=<value>`, also for names that end with `passphrase`, `secret`, `api_key`,

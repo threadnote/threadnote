@@ -197,6 +197,17 @@ const CREDENTIAL_ASSIGNMENT = new RegExp(
   'i',
 );
 
+const AUTHORIZATION_SCHEME = '(?:basic|digest|token|api-?key|negotiate|ntlm|oauth|hawk)';
+const FILE_PATH = String.raw`[\w.@-]*(?:/[\w.@-]+)+\.[a-z]{1,5}(?!\w)`;
+const AUTHORIZATION = String.raw`authorization[\w.-]{0,40}${ASSIGNMENT_SEPARATOR}(?:[ \t]{0,40}\r?\n)?[ \t]{0,40}\[?(?:bearer|${AUTHORIZATION_SCHEME})[ \t]{1,8}(?!${FILE_PATH})`;
+// Digest and other schemes give the credential in a list: `username="u", response="V"`. A line can end after a comma.
+const PARAMETER = String.raw`[\w-]{1,40}=(?:\\{0,4}"[^"\n]{0,2000}"|'[^'\n]{0,2000}'|\[REDACTED\]|[^\s"',\\\x60)\]}]{0,2000})`;
+const NEXT_PARAMETER = String.raw`(?:[ \t]{0,4},[ \t,]{0,8}(?:\r?\n[ \t]{0,40})?|[ \t]{1,8})`;
+const AUTHORIZATION_CREDENTIAL = new RegExp(
+  String.raw`${AUTHORIZATION}(?:${PARAMETER}${NEXT_PARAMETER}){0,20}(?:[\w-]{1,40}=[\\"']{0,5})?${secretValue(8)}`,
+  'i',
+);
+
 /**
  * The check of text that goes to a team: the catalog, and values under a credential key. The catalog does not have the
  * second rule, because it also stops the import of files and of notes that a team already has.
@@ -204,7 +215,10 @@ const CREDENTIAL_ASSIGNMENT = new RegExp(
 export function applyPublicationScrubber(content: string, options: Pick<ScrubberOptions, 'redact'>): ScrubberResult {
   return applyScrubber(content, {
     ...options,
-    additionalPatterns: [{name: 'password, secret, key or token value', regex: CREDENTIAL_ASSIGNMENT}],
+    additionalPatterns: [
+      {name: 'password, secret, key or token value', regex: CREDENTIAL_ASSIGNMENT},
+      {name: 'authorization header', regex: AUTHORIZATION_CREDENTIAL},
+    ],
   });
 }
 
@@ -330,15 +344,23 @@ function redactWithPatterns(content: string, patterns: readonly ScrubberPattern[
   let redacted = redactCredentialAssignments(redactPrivateKeys(content));
   for (const {placeholder, regex} of patterns)
     redacted = Effect.pipe(redacted, EffectString.replace(globalize(regex), placeholder ?? '<secret>'));
-  return redactValuesBelowKeys(redactPublicationAssignments(redactCredentialAssignments(redacted, true)));
+  redacted = redactValuesBelowKeys(redactPublicationAssignments(redactCredentialAssignments(redacted, true)));
+  return Effect.pipe(redacted, EffectString.replace(AUTHORIZATION_VALUE, '$1[REDACTED]'));
 }
+
+// The value after a scheme is a list, a value that blocks a publication, or the last word of the text or line. A word of
+// letters only is normal text: `Authorization: Basic access`.
+const AUTHORIZATION_VALUE = new RegExp(
+  String.raw`(${AUTHORIZATION})(?:${PARAMETER}(?:${NEXT_PARAMETER}${PARAMETER}){0,20}|${secretValue(8)}${VALUE_CHARACTER}*|` +
+    String.raw`(?![a-z]+[.:!?]*(?:[\s\\"'\x60]|$))${NO_SECRET}${VALUE_CHARACTER}+(?=[\\"'\x60]|[ \t]{0,40}(?:\r?\n|$)))`,
+  'gi',
+);
 
 const KEY_LINE_END = String.raw`[\w.-]{0,40}[*_\x60]{0,6}[ \t]{0,4}[:=][*_]{0,6}[ \t]{0,40}`;
 const LINE_START = String.raw`(?:[ \t>]{0,20}\r?\n){0,8}[ \t]{0,12}(?:(?:>|[-+*]|\d{1,3}[.)])[ \t]{1,8}){0,4}`;
 const FENCE = '(?:\x60{3,6}|~{3,6})';
 const FENCE_LINE = String.raw`(?:\r?\n${LINE_START})?${FENCE}[^\n\x60]{0,80}\n${LINE_START}`;
 const NEXT_LINE = String.raw`\r?\n${LINE_START}(?!${FENCE})[*_\x60]{0,2}`;
-const FILE_PATH = String.raw`[\w.@-]*(?:/[\w.@-]+)+\.[a-z]{1,5}(?!\w)`;
 const PASSWORD_KEY = 'pass(?:word|wd|phrase)';
 // Below a password key, the first line in a fence or a line with one word is the value. Below each other key, the value
 // has the form that blocks a publication: a list or a fence there often holds names from the code, which recall finds.
@@ -401,6 +423,13 @@ const ONLY_FENCE = /(?:`{3,6}|~{3,6})[\w+#.-]{0,20}[ \t]*(?:\r?\n|$)/y;
 // value: an empty `token:` before `status: active`.
 const LATER_LINE_MARKS = /^(?:>{1,4}|[-+]|-{3,10}|#{1,6}|\d{1,3}[.)]|[a-z_.-]{1,64}:)$/i;
 
+// A scheme before its credential is not the value. In `Authorization: token : V` the word is a key, not a scheme. After an
+// open backtick or bracket, only a complete pair counts: other text can follow the credential without a space.
+const SCHEME_BEFORE_VALUE = new RegExp(
+  String.raw`(?:[*_]{1,3})?${AUTHORIZATION_SCHEME}(?=\s{1,8}[^\s:=])|` +
+    String.raw`[\x60[]${AUTHORIZATION_SCHEME}(?=[ \t]{1,8}[^\s"'\x60\]]{1,2000}[\x60\]](?!\w))`,
+  'iy',
+);
 const REPLACED_VALUE = /["']?(?:\[REDACTED\]|<secret>)/y;
 
 /**
@@ -456,7 +485,13 @@ function redactCredentialAssignments(content: string, readsNextKey = false): str
       valueEnd = credentialValueEnd(content, valueStart);
       const value = Effect.pipe(content, EffectString.slice(valueStart, valueEnd));
       ONLY_FENCE.lastIndex = valueStart;
-      if (ONLY_MARKS.test(value) || ONLY_FENCE.test(content) || (onLaterLine && LATER_LINE_MARKS.test(value))) {
+      SCHEME_BEFORE_VALUE.lastIndex = valueStart;
+      if (
+        ONLY_MARKS.test(value) ||
+        ONLY_FENCE.test(content) ||
+        (onLaterLine && LATER_LINE_MARKS.test(value)) ||
+        (Effect.pipe(key, EffectString.includes('authorization')) && SCHEME_BEFORE_VALUE.test(content))
+      ) {
         if (!readsNextKey) search = valueEnd ?? search;
         continue;
       }
