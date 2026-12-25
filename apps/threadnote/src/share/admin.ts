@@ -79,6 +79,7 @@ import {
 import {backUpTeamFiles} from './conflicts.js';
 import {assertShareWrite, gitOutput, gitRequired, publishShareGitChange, SHARE_GIT_NO_ATTRIBUTES} from './git.js';
 import {assertNoOpenGitOperation} from './note_merge.js';
+import {renameShareReports} from './sync_notices.js';
 import {
   checkOutOnlyBranch,
   moveShareRemote,
@@ -450,14 +451,14 @@ const assertNoNewerSharedText = Effect.fn('share.assertNoNewerSharedText')(funct
   relativePath: string,
   online: boolean,
 ) {
-  if (online) {
-    const git = yield* requiredExecutable('git');
-    const {exitCode} = yield* runCommand(git, ['-C', worktree, ...SHARE_FETCH], {allowFailure: true});
-    if (exitCode !== 0)
-      yield* Console.warn(
-        `The remote of shared team "${name}" does not answer, so Threadnote cannot know if the team has a newer text of ${relativePath}.`,
-      );
-  }
+  if (online)
+    yield* gitRequired(worktree, SHARE_FETCH).pipe(
+      Effect.catch(() =>
+        Console.warn(
+          `The remote of shared team "${name}" does not answer, so Threadnote cannot know if the team has a newer text of ${relativePath}.`,
+        ),
+      ),
+    );
   const {tip} = yield* shareBranches({worktree});
   if (tip === undefined) return;
   const range = ['diff', '--name-only', '--no-renames', '--diff-filter=d', `HEAD...${tip}`];
@@ -702,6 +703,7 @@ export const runShareRename = Effect.fn('share.runShareRename')(function* (
   const ov = NATIVE_RESOURCE_BACKEND;
   const oldSharedRoot = `threadnote://user/${uriSegment(config.user)}/memories/${SHARED_SEGMENT}/${oldTeam.name}`;
   yield* Console.log(`Renamed shared team "${oldTeam.name}" -> "${newName}".`);
+  yield* renameShareReports(config, oldTeam.name, newName);
   const ingestResult = yield* Effect.result(ingestSharedWorktree(config, updatedTeam));
   if (Result.isFailure(ingestResult)) {
     yield* Console.warn(

@@ -94,9 +94,7 @@ export const openRebaseSteps = Effect.fn('share.openRebaseSteps')(function* (wor
         const [who, other] = stages.has('3')
           ? ['the team deleted', 'you changed']
           : ['you deleted', 'the team changed'];
-        const newer = stages.has('3')
-          ? ''
-          : ' (its file there has the text of the team, and your personal copy can be older)';
+        const newer = stages.has('3') ? '' : ' (the file there has the text of the team)';
         return `${who} ${shownPath(file)} and ${other} it${newer}, so to keep it deleted ${shownPath(file) === file ? `run \`${git} rm -- ${shellQuote(file)}\`` : 'delete it with Git'}, or do nothing to bring it back for the team; `;
       }),
       ...(deleted.length > 5 ? [`do the same for ${deleted.length - 5} more deleted file(s); `] : []),
@@ -112,8 +110,14 @@ export const assertNoOpenGitOperation = Effect.fn('share.assertNoOpenGitOperatio
   worktree: string,
   team: string,
 ) {
-  if (yield* isShareGitOperationInProgress(yield* requiredExecutable('git'), worktree))
-    return yield* ShareOperationError.make({
-      message: `Worktree ${worktree} has an unfinished Git operation. ${yield* openRebaseSteps(worktree, team)}`,
-    });
+  const git = yield* requiredExecutable('git');
+  if (!(yield* isShareGitOperationInProgress(git, worktree))) return;
+  // Threadnote opens only a rebase. In a merge, a cherry-pick or a revert of the user, the two versions are the other way
+  // round, and Git names the commands.
+  const steps = (yield* isShareGitOperationInProgress(git, worktree, ['rebase-merge', 'rebase-apply']))
+    ? yield* openRebaseSteps(worktree, team)
+    : `\`git -C ${shellQuote(worktree)} status\` names it, and the commands that finish it or go back. Then run \`threadnote share sync --team ${team}\`.`;
+  return yield* ShareOperationError.make({
+    message: `Worktree ${worktree} has an unfinished Git operation. ${steps}`,
+  });
 });

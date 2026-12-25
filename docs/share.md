@@ -106,6 +106,11 @@ byte-for-byte. A different personal memory is a conflict in both modes and is ne
 shared source and personal destination before deleting the shared canonical resource, so an interrupted unpublish can
 be retried without losing either version.
 
+Apply asks the remote first. When the team changed the memory after your last sync, it changes nothing: run `share sync`,
+then unpublish again, so that your personal copy has the newest text. `--dry-run` and `--no-push` do not ask the remote,
+and know only what the last sync or check fetched. When the remote does not answer, apply gives a warning and continues.
+Its push then fails, and the next `share sync` sends the deletion.
+
 `threadnote archive` and the `archive_context` tool refuse a shared memory. An archive would remove only the copy on
 your computer, and the next sync would bring it back. To archive a shared memory:
 
@@ -161,9 +166,10 @@ and the CLI shows it at most once an hour. `threadnote doctor` shows it each tim
 sync. It also tells you when commits of your clone wait for a push, because an automatic sync does not send them.
 
 You can edit a shared file by hand in the worktree of the team. Run `share sync` directly after the edit: it commits and
-pushes your text. The automatic sync before a read does not. When the team has news, it takes the edited file back from
-Git, because the remote is authoritative. It first copies your edit to `share/conflict-backups`, and recall, read and
-`threadnote doctor` name the folder until the next `share sync`. It does not copy a text that the team purged.
+pushes your text. The automatic sync before a read does not. When it has something to bring in, it takes the edited file back from
+Git, because the remote is authoritative. It first copies your edit to `share/conflict-backups`. Recall and read then
+name the folder in the same way as a sync that did not finish, and `threadnote doctor` names it until the next
+`share sync`, which prints it one more time. It does not copy a text that the team purged.
 
 When two people change different parts of one memory, `share sync` merges both edits and keeps the later time in the
 header. When they change the same text, the sync stops with an open Git rebase. The message names the files and the
@@ -179,10 +185,6 @@ When its push fails, for example because the remote has newer commits, `share pu
 again. If that sync stops, your personal copy stays. After a good sync, publish the memory again. When the team
 purged or deleted the memory, or purged its text, the publish stops and does not send it again. A replace of a shared
 memory and `share unpublish` follow the remote in the same way.
-
-`share unpublish` asks the remote first. When the team changed the memory after your last sync, it changes nothing: run
-`share sync`, then unpublish again, so that your personal copy has the newest text. When the remote does not answer, it
-continues with a warning, and the deletion waits in your clone for the next `share sync`.
 
 ## Change the remote address
 

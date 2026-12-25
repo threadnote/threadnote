@@ -726,11 +726,15 @@ const adoptTeamClone = Effect.fn('share.adoptTeamClone')(function* (
 export const withoutUrlCredentials = (message: string) =>
   redactCredentialText(EffectString.replace(/(https?:\/\/)[^\s/'"]+@/giu, '$1<secret>@')(message));
 
+/** What Git says about a clone without a repository, or with a last commit that it cannot read. */
+const DAMAGED_CLONE = /not a git repository|bad object|appears to be broken|is corrupt|unable to read/u;
+
 /**
  * Before a Git command runs in the clone of a team. `teams.json` can name a clone outside the home, for example in a
  * home from another computer. Threadnote does not use that clone. Without a clone in this home, or with one that Git
- * does not know as a repository, Git gives an error that does not help, and another sync cannot repair it. Only for a command that the user runs: an automatic check stores its warning, and the stored steps would
- * show again after the user did them.
+ * does not know as a repository, Git gives an error that does not help, and another sync cannot repair it. Only for a
+ * command that the user runs: an automatic check stores its warning, and the stored steps would show again after the
+ * user did them.
  */
 export const assertTeamCloneInHome = Effect.fn('share.assertTeamCloneInHome')(function* (
   config: Pick<ShareRuntime, 'agentContextHome'>,
@@ -741,13 +745,16 @@ export const assertTeamCloneInHome = Effect.fn('share.assertTeamCloneInHome')(fu
   const isMissing = !(yield* exists(worktree));
   if (!isMissing) {
     // Not the gitdir: a clone with its own `.git` folder works without it. Another failure, such as a clone of another
-    // user, is no reason to remove the clone.
+    // user or a clone without a commit, is no reason to remove the clone. Git must not look in the folders above.
     const {exitCode, stderr} = yield* runCommand(
       yield* requiredExecutable('git'),
-      ['-C', worktree, 'rev-parse', '--git-dir'],
-      {allowFailure: true, env: {...system.environment(), LC_ALL: 'C'}},
+      ['-C', worktree, 'log', '-1', '--format=%H'],
+      {
+        allowFailure: true,
+        env: {...system.environment(), GIT_CEILING_DIRECTORIES: yield* pathDirname(worktree), LC_ALL: 'C'},
+      },
     );
-    if (exitCode === 0 || !EffectString.includes('not a git repository')(stderr)) return;
+    if (exitCode === 0 || !DAMAGED_CLONE.test(stderr)) return;
   }
   const file = yield* teamsFilePath(config);
   const parsed = parseJsonConfigObject((yield* readFileIfExists(file)) ?? '');
@@ -786,7 +793,7 @@ export const assertTeamCloneInHome = Effect.fn('share.assertTeamCloneInHome')(fu
         isOutside
           ? `${file} records the clone of shared team "${team.name}" outside this Threadnote home: ${recorded}. Threadnote uses only a clone in its own home, and`
           : `The clone of shared team "${team.name}" is ${isMissing ? 'missing' : 'damaged'}:`,
-        isMissing ? `${worktree} does not exist.` : `Git finds no repository for ${worktree}.`,
+        isMissing ? `${worktree} does not exist.` : `Git cannot read the repository of ${worktree}.`,
         '`share remove` deletes the notes that this home has of this team, but it first makes a copy of them and prints the folder.',
         `To make a new clone, ${steps} \`${init}\`.`,
         ...(isOutside ? ['Threadnote does not change the recorded folder.'] : []),

@@ -707,6 +707,7 @@ export function assertSharedWorktreeFileReady(
     if (dryRun) return;
     const safeRelativePath = assertSafeShareRelativePath(relativePath);
     const git = yield* requiredExecutable('git');
+    // The folder of a clone has the name of its team.
     yield* assertNoOpenGitOperation(worktree, (yield* Path.Path).basename(worktree));
     const unmerged = yield* runCommand(git, ['-C', worktree, 'ls-files', '-u', '--', safeRelativePath], {
       allowFailure: true,
@@ -894,13 +895,9 @@ const SHARE_GIT_OPERATION_MARKERS = [
 const isShareGitOperationInProgress = Effect.fn('share.isShareGitOperationInProgress')(function* (
   git: string,
   worktree: string,
+  markers: readonly string[] = SHARE_GIT_OPERATION_MARKERS,
 ) {
-  const args = [
-    '-C',
-    worktree,
-    'rev-parse',
-    ...EffectArray.flatMap(SHARE_GIT_OPERATION_MARKERS, marker => ['--git-path', marker]),
-  ];
+  const args = ['-C', worktree, 'rev-parse', ...EffectArray.flatMap(markers, marker => ['--git-path', marker])];
   const result = yield* runCommand(git, args, {allowFailure: true});
   if (result.exitCode !== 0) {
     return yield* ShareOperationError.make({
@@ -908,7 +905,7 @@ const isShareGitOperationInProgress = Effect.fn('share.isShareGitOperationInProg
     });
   }
   const markerPaths = EffectArray.filter(Effect2.pipe(result.stdout, EffectString.split(/\r?\n/)), Boolean);
-  if (markerPaths.length !== SHARE_GIT_OPERATION_MARKERS.length) {
+  if (markerPaths.length !== markers.length) {
     return yield* ShareOperationError.make({
       message: `Could not inspect Git operation state in ${worktree}: git returned incomplete marker paths.`,
     });

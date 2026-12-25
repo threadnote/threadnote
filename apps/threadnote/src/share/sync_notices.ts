@@ -1,4 +1,12 @@
-import {Array as EffectArray, Clock, Effect, Predicate, Record as EffectRecord, String as EffectString} from 'effect';
+import {
+  Array as EffectArray,
+  Clock,
+  Effect,
+  Option,
+  Predicate,
+  Record as EffectRecord,
+  String as EffectString,
+} from 'effect';
 import type {ShareRuntime} from '../types.js';
 import {parseJsonConfigObject, readFileIfExists} from '../utils.js';
 import {pathJoin, readTeamsFile, rm, shownText, writeShareStateFile} from './core.js';
@@ -7,7 +15,8 @@ import {pathJoin, readTeamsFile, rm, shownText, writeShareStateFile} from './cor
  * `leftovers`: copies of purged text that a sync could not delete, one on each line, and the user must delete them.
  * `replaced`: the folders with the hand edits that an automatic sync took back.
  */
-export type ShareSyncReport = 'leftovers' | 'replaced';
+const REPORTS = ['leftovers', 'replaced'] as const;
+export type ShareSyncReport = (typeof REPORTS)[number];
 
 /**
  * Why the automatic sync of a team did not bring its notes up to date. A background worker runs that sync, so its
@@ -75,7 +84,7 @@ export const readShareSyncNotices = Effect.fn('share.readSyncNotices')(function*
   const configured = (yield* readTeamsFile(config)).teams;
   return EffectArray.flatMap(entries, ([key, message]): readonly ShareSyncNotice[] => {
     const [team = '', name] = EffectString.split(':')(key);
-    const report = name === 'leftovers' || name === 'replaced' ? name : undefined;
+    const report = EffectArray.findFirst(REPORTS, known => known === name).pipe(Option.getOrUndefined);
     return typeof message === 'string' && EffectRecord.has(configured, team) && teams?.includes(team) !== false
       ? [{message: shownText(message), report, team}]
       : [];
@@ -91,8 +100,22 @@ export const readShareReport = (config: ShareRuntime, team: string, report: Shar
     ),
   );
 
+/** Only the next manual sync ends a report, so a new name of the team must keep it. */
+export const renameShareReports = (config: ShareRuntime, from: string, to: string) =>
+  Effect.forEach(REPORTS, report =>
+    Effect.flatMap(readShareReport(config, from, report), lines =>
+      recordShareSyncNotices(
+        config,
+        new Map([
+          [reportKey(from, report), undefined],
+          [reportKey(to, report), lines.length === 0 ? undefined : EffectArray.join(lines, '\n')],
+        ]),
+      ),
+    ),
+  ).pipe(Effect.ignore);
+
 /** Short, with the newest folder first: an agent read has room for about 140 bytes. */
-export const replacedEdits = (folders: string) => `A team sync replaced hand edits. Copies: ${folders}`;
+export const replacedEdits = (folders: string) => `An automatic sync replaced hand edits. Copies: ${folders}`;
 
 const format = ({message, report, team}: ShareSyncNotice) => {
   const end = `run \`threadnote share sync --team ${team}\` to end this warning.`;
@@ -102,7 +125,7 @@ const format = ({message, report, team}: ShareSyncNotice) => {
 };
 
 /**
- * The lines for a read of an agent session: each notice once, and again when it changed. An agent read has room for about
+ * The line for a read of an agent session: each notice once, and again when it changed. An agent read has room for about
  * 140 bytes, so the line of a sync that stopped names only the teams and the command that gives the reason.
  */
 export const shareSyncNoticesForSession = (config: ShareRuntime, teams?: readonly string[]) =>
@@ -110,22 +133,26 @@ export const shareSyncNoticesForSession = (config: ShareRuntime, teams?: readonl
     Effect.map(all => {
       const notices = EffectArray.filter(all, notice => notice.report !== 'leftovers');
       const shown = shownHere.get(config.agentContextHome) ?? [];
-      // A notice that went away and comes back is new.
-      shownHere.set(config.agentContextHome, notices);
       const next = EffectArray.filter(
         notices,
         ({message, report, team}) =>
           !EffectArray.some(shown, old => message === old.message && report === old.report && team === old.team),
       );
-      const names = EffectArray.flatMap(next, ({report, team}) => (report === undefined ? [team] : []));
-      return [
-        ...(names.length === 0
-          ? []
-          : [
-              `Notes can be old: the automatic sync stopped. Run \`threadnote share sync\`. Shared team: ${EffectArray.join(names, ', ')}.`,
-            ]),
-        ...EffectArray.flatMap(next, ({message, report}) => (report === undefined ? [] : [replacedEdits(message)])),
-      ];
+      const stopped = EffectArray.filter(next, notice => notice.report === undefined);
+      // One line for each read, because a second one has no room. The next read shows the others.
+      const now = stopped.length > 0 ? stopped : EffectArray.take(next, 1);
+      // A notice that went away and comes back is new.
+      shownHere.set(
+        config.agentContextHome,
+        EffectArray.filter(notices, notice => !next.includes(notice) || now.includes(notice)),
+      );
+      const names = EffectArray.join(
+        EffectArray.map(stopped, ({team}) => team),
+        ', ',
+      );
+      return stopped.length > 0
+        ? [`Notes can be old: the automatic sync stopped. Run \`threadnote share sync\`. Shared team: ${names}.`]
+        : EffectArray.map(now, ({message}) => replacedEdits(message));
     }),
     Effect.orElseSucceed((): readonly string[] => []),
   );

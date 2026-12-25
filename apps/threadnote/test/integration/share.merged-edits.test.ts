@@ -10,6 +10,7 @@ import {
 import {readMemoryWithRelocations} from '@threadnote/memory/relocation';
 import {writeDurableMemory} from '@threadnote/threadnote/mcp/server/memory';
 import {runRemember} from '@threadnote/threadnote/memory/index';
+import {runShareRename} from '@threadnote/threadnote/share/admin';
 import {runSharePublishTool} from '@threadnote/threadnote/mcp/server/share';
 import {SHARE_PURGE_TOMBSTONE_FILE} from '@threadnote/threadnote/share/purge_tombstone';
 import {captureConsole} from '@threadnote/threadnote/effect/console';
@@ -202,6 +203,9 @@ describe('two people change the same shared memory', () => {
         expect(yield* read).toContain(`Copies: ${EffectString.slice(0, 80)(folder)}`);
         expect(yield* read).not.toContain('Copies:');
         expect(yield* shareSyncNoticesForCli(config)).toEqual([expect.stringContaining(folder)]);
+        yield* runShareRename(config, {team: 'default', to: 'renamed'});
+        expect(yield* readShareReport(config, 'renamed', 'replaced')).toEqual(folders);
+        yield* runShareRename(config, {team: 'renamed', to: 'default'});
         // A good automatic sync without an edit keeps the notice, and makes no other copy.
         yield* commitIn(seed, 'colleague', {[other]: note('after-note', 'More news.')});
         yield* gitIn(seed, 'push', 'origin', 'main');
@@ -242,6 +246,22 @@ describe('two people change the same shared memory', () => {
       expect(yield* stored(other)).toContain('After.');
       expect(yield* fs.exists(file)).toBe(true);
       expect(yield* fs.exists(canonicalResourceFile(home, `threadnote://user/denys/memories/${other}`))).toBe(false);
+    }),
+  );
+
+  rewriteTest('an open merge of the user gets no steps of a rebase', ({config, seed, sync, worktree}) =>
+    Effect.gen(function* () {
+      yield* commitIn(seed, 'colleague', {[EDITED]: edit(2, 'First.', 'By a colleague.')});
+      yield* gitIn(seed, 'push', 'origin', 'main');
+      yield* commitIn(worktree, 'laptop', {[EDITED]: edit(3, 'First.', 'By the laptop.')});
+      yield* gitIn(worktree, 'fetch', 'origin');
+      expect(yield* failureOf(gitIn(worktree, 'merge', 'origin/main'))).not.toBe('no failure');
+      const uri = `threadnote://user/denys/memories/shared/default/${EDITED}`;
+      for (const command of [sync(), runShareUnpublishEffect(config, uri, {})]) {
+        const refused = yield* failureOf(command);
+        expect(refused).toContain('status` names it');
+        expect(refused).not.toContain('rebase');
+      }
     }),
   );
 

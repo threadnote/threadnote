@@ -871,16 +871,13 @@ const runShareSyncQuiet = Effect.fn('share.runShareSyncQuiet')(function* (
       ],
     };
   }
-  let copies: string | undefined;
   const restoredPaths = yield* restoreTrackedSharedChanges(git, worktree, files =>
-    Effect.map(backUpHandEdits(config, team, files), folder => {
-      copies = folder;
-    }),
+    backUpHandEdits(config, team, files),
   );
   const restoreWarnings =
     restoredPaths.length > 0
       ? [
-          `Shared team "${team.name}" restored ${restoredPaths.length} tracked shared file change(s) from git before automatic sync because the remote is authoritative.${copies === undefined ? '' : ` Copies of the edits: ${copies}.`}`,
+          `Shared team "${team.name}" restored ${restoredPaths.length} tracked shared file change(s) from git before automatic sync because the remote is authoritative.`,
         ]
       : [];
   if (yield* hasUncommittedChanges(worktree)) {
