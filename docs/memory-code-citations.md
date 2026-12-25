@@ -681,12 +681,11 @@ setup script:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/threadnote/threadnote/main/scripts/install.sh |
-  THREADNOTE_BIN_DIR=/usr/local/bin sh -s -- --beta --no-start
+  THREADNOTE_BIN_DIR=/usr/local/bin sh -s -- --no-start
 /usr/local/bin/threadnote share init https://github.com/<org>/<memories>.git --team <team> --read-only
 ```
 
-This hook needs Threadnote 6.0.0 or later. Until the release of 6.0.0, the installer gets a version with this hook only
-with `--beta`. After the release, remove `--beta`.
+This hook needs Threadnote 6.0.0 or later.
 
 A cloud product can keep the disk of an earlier setup. Then the copy is old until `threadnote share sync` runs.
 
