@@ -491,6 +491,7 @@ describe('standalone release workflows', () => {
         ),
       ).toHaveLength(4);
       const document: unknown = load(workflow, {schema: JSON_SCHEMA});
+      expect(property(property(document, 'env'), 'CODE_GRAPH_CI')).toBe("${{ vars.CODE_GRAPH_CI == 'true' }}");
       const jobs = property(document, 'jobs');
       const profiles = EffectArray.flatMap(['linux', 'macos', 'windows-build'], name => {
         const matrix = property(property(property(jobs, name), 'strategy'), 'matrix');
