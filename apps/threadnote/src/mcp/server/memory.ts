@@ -43,6 +43,7 @@ import {
   assertShareGitPublicationTarget,
   publishShareGitChangeVerified,
 } from '../../share/git.js';
+import {assertNotPurged} from '../../share/purge_tombstone.js';
 import {EffectMcpServerRegistry, McpInput} from '../../effect/ai/mcp.js';
 import {sha256Hex} from '@threadnote/platform/digest';
 import {sha256HexSync} from '@threadnote/platform/sha256';
@@ -1285,6 +1286,7 @@ const writeSharedMemoryReplacement = Effect.fn('mcp_server.writeSharedMemoryRepl
   const maintenanceError = topicMaintenanceReplacementError(existingTarget, projected);
   if (maintenanceError) return argumentError(maintenanceError);
   const relativePath = resourceUriToWorktreeRelative(config, targetUri, resolved.name);
+  yield* assertNotPurged(resolved.config.worktree, {content: scrub.cleaned, uri: targetUri});
   yield* assertSharedWorktreeFileReady(resolved.config.worktree, relativePath, existingTarget.content);
   yield* ensureSharedDirectoryChain(config, ov, targetUri, false, {quiet: true});
   yield* params.expectedSourceContent?.length

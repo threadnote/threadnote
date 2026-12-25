@@ -158,7 +158,7 @@ export const publishFollowingRemote = <A, E, R>(
         // A second publish would bring back a memory that the team purged.
         if (!(yield* resourceExists(NATIVE_RESOURCE_BACKEND, config, targetUri)))
           return yield* ShareOperationError.make({
-            message: `The team purged or deleted ${targetUri}, so Threadnote did not publish it again. Your personal copy ${sourceUri} stays.`,
+            message: `The team purged this text, or deleted ${targetUri}, so Threadnote did not publish it. Your personal copy ${sourceUri} stays.`,
           });
         return yield* publish.pipe(nameLastStep);
       }),
