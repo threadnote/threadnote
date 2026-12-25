@@ -147,8 +147,6 @@ describe('the clone of a shared team', () => {
         ]) {
           const message = yield* command;
           expect(message).toContain(recorded);
-          // Before the commands.
-          expect(EffectString.split(message, `${share} remove`)[0]).toContain(`in ${notes}. `);
           expect(message).toContain(`${share} remove --team default\``);
           expect(message).toContain(`${share} init ${shell.quote(remote)} --team default --set-default\``);
         }
@@ -168,12 +166,12 @@ describe('the clone of a shared team', () => {
         for (const address of ['ssh://git@example.com/team.git', 'git@example.com:team.git'])
           expect(yield* shown(address)).toContain(address);
         yield* fs.writeFileString(teams, text);
-        const copy = join(root, 'copied-notes');
-        yield* fs.copy(notes, copy);
-        yield* runShareRemove(config, {team: 'default'});
+        const {output} = yield* captureConsole(runShareRemove(config, {team: 'default'}));
+        const [time = ''] = yield* fs.readDirectory(join(home, 'share', 'conflict-backups'));
+        const copy = join('share', 'conflict-backups', time, 'default');
+        expect(output).toContain(copy);
+        expect(yield* fs.readFileString(join(home, copy, unpushed, 'local.md'))).toContain('Only in this home.');
         yield* runShareInit(config, remote, {setDefault: true, team: 'default'});
-        expect(yield* fs.exists(join(notes, unpushed))).toBe(false);
-        expect(yield* fs.readFileString(join(copy, unpushed))).toContain('Only in this home.');
         yield* runShareStatus(config, {});
         yield* runShareSync(config, {});
         expect(yield* fs.exists(join(worktree, FILE))).toBe(true);

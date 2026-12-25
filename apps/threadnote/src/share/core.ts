@@ -41,7 +41,6 @@ import {parseResourceId, resourceIdWithoutAnchor} from '@threadnote/store/resour
 
 import {applyScrubber, redactCredentialText} from '@threadnote/platform/scrubber';
 import {userShell} from '@threadnote/platform/command';
-import {localUserMemoriesRoot} from '@threadnote/memory/local-path';
 
 import type {
   ShareAgentArtifactAgent,
@@ -733,7 +732,7 @@ export const withoutUrlCredentials = (message: string) =>
  * show again after the user did them.
  */
 export const assertTeamCloneInHome = Effect.fn('share.assertTeamCloneInHome')(function* (
-  config: ShareRuntime,
+  config: Pick<ShareRuntime, 'agentContextHome'>,
   team: ResolvedTeam,
 ) {
   // Not the gitdir: a clone with its own `.git` folder works without it, and `share remove` would delete that clone.
@@ -761,16 +760,11 @@ export const assertTeamCloneInHome = Effect.fn('share.assertTeamCloneInHome')(fu
     ],
     ' ',
   );
-  // A home from another computer can have notes that were never pushed.
-  const notes = yield* pathJoin(yield* localUserMemoriesRoot(config), SHARED_SEGMENT, team.name);
-  const warning = (yield* exists(notes))
-    ? `\`share remove\` also deletes the notes of this team in ${notes}. If some of them were not pushed, copy that folder first. `
-    : '';
   return yield* ShareOperationError.make({
     message:
       `${file} records the clone of shared team "${team.name}" outside this Threadnote home: ${recorded}. ` +
       `Threadnote uses only a clone in its own home, and ${team.config.worktree} does not exist. ` +
-      warning +
+      '`share remove` deletes the notes that this home has of this team, but it first makes a copy of them and prints the folder. ' +
       `To make a new clone, run${shell.inShell} \`${share} remove --team ${team.name}\`, then \`${init}\`. ` +
       'Threadnote does not change the recorded folder.',
   });
