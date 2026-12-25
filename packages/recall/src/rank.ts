@@ -9,7 +9,13 @@ import {stripFragment} from '@threadnote/platform/string-boundaries';
 import type {MemoryKind, MemoryStatus} from '@threadnote/memory/types';
 import {hasExactCasedCodeIdentifierMatch} from './identifier.js';
 import {recallRankCandidateIsEligible, type RecallEligibilityPolicy} from './eligibility.js';
-import {noteSharesTaskWords, recallSubjectWords, recallTitleWords, type RecallTaskWords} from './task_words.js';
+import {
+  noteSharesTaskWords,
+  recallQueryTokens,
+  recallSubjectWords,
+  recallTitleWords,
+  type RecallTaskWords,
+} from './task_words.js';
 import {cachedRecallLexicalTerms, iterateRecallLexicalTerms, withRecallLexicalTermCache} from './tokenize.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
@@ -399,11 +405,14 @@ function rankCandidates(
     })),
     ({weights}) => weights.size > 0,
   );
+  // Exact terms need four characters. A query without one, such as `npm` or `構築`, is compared with the topic itself.
+  const shortQuery = recallQueryTokens(query).length === 0;
   const scoredCandidates = EffectArray.map(logicalCandidates, candidate =>
     scoreCandidate(candidate, queryTermVariants, corpusStatistics, graphDistances, {
       ...context,
       now,
       recencyIntent,
+      shortQuery,
       taskWords: unscoredUris === 'all' || unscoredUris?.has(stripFragment(candidate.uri)) ? taskWords : [],
     }),
   );
@@ -957,6 +966,7 @@ function scoreCandidate(
   context: RecallRankContext & {
     readonly now: Date;
     readonly recencyIntent: boolean;
+    readonly shortQuery: boolean;
     /** Of the query and each rewrite that has some. Empty for a memory with a meaning score. */
     readonly taskWords: readonly RecallTaskWords[];
   },
@@ -987,11 +997,14 @@ function scoreCandidate(
   const workspace = workspaceScopeScore(context.workspaceScope, candidate.fields?.workspaceScope);
   const kindIntent = kindIntentScore(originalQueryTerms, candidate.kind);
   const exactTerms = qualifyingExactTerms(candidate);
-  const exact = strongestVariant(queryTerms =>
-    exactTermScore(queryTerms, exactTerms, candidate.fields, corpusStatistics, {
-      kindIntent,
-    }),
-  );
+  const exact =
+    context.shortQuery && isCompleteTopic(originalQueryTerms, candidate.fields?.topic)
+      ? 1
+      : strongestVariant(queryTerms =>
+          exactTermScore(queryTerms, exactTerms, candidate.fields, corpusStatistics, {
+            kindIntent,
+          }),
+        );
   const freshness = freshnessScore(candidate.timestamp, candidate.kind, context.now);
   const authority = authorityScore(candidate.authority, candidate.trust);
   const lifecycle = lifecycleScore(candidate.status);
@@ -1145,6 +1158,12 @@ function weightedScore(signals: RecallSignals): number {
     signals.workspace * SIGNAL_WEIGHTS.workspace +
     signals.feedback * SIGNAL_WEIGHTS.feedback
   );
+}
+
+function isCompleteTopic(queryTerms: readonly string[], topic = ''): boolean {
+  const query = new Set(queryTerms);
+  const terms = new Set(tokenize(topic));
+  return terms.size > 0 && terms.size === query.size && EffectArray.every([...terms], term => query.has(term));
 }
 
 function exactTermScore(
@@ -1340,12 +1359,8 @@ function fieldScore(
     0,
     ...EffectArray.map(fields.keywords ?? [], keyword => coverage(keyword, {rewardExactSubset: true})),
   );
-  // The title can be a heading, or a file name without the letters of the topic. So the exact topic also counts as title.
-  const topicTerms = new Set(tokenize(fields.topic ?? ''));
-  const isTopic =
-    topicTerms.size === uniqueQuery.size && EffectArray.every([...topicTerms], term => uniqueQuery.has(term));
   return clamp(
-    (isTopic ? 1 : coverage(fields.title, {rewardExactSubset: true})) * FIELD_WEIGHTS.title +
+    coverage(fields.title, {rewardExactSubset: true}) * FIELD_WEIGHTS.title +
       coverage(fields.topic, {rewardExactSubset: true}) * FIELD_WEIGHTS.topic +
       (options.includeProject ? coverage(fields.project, {rewardExactSubset: false}) * FIELD_WEIGHTS.project : 0) +
       keywordCoverage * FIELD_WEIGHTS.keywords +

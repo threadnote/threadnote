@@ -54,7 +54,19 @@ export function normalizeRecallSearchText(value: string): string {
 export function recallLexicalTerms(value: string): readonly string[] {
   const terms: string[] = [];
   for (const token of recallTokens(value)) appendRecallLexicalTokenTerms(token, terms);
-  return terms;
+  return terms.length > 0 ? terms : shortWordTerms(value);
+}
+
+/** A text of only short words, such as the topic or the query `ci`, keeps the words of two characters. */
+function shortWordTerms(value: string): readonly string[] {
+  const words = Effect.pipe(normalizeRecallSearchText(value), EffectString.match(RECALL_TOKEN_PATTERN));
+  return EffectArray.map(
+    EffectArray.filter(
+      Effect.Option.getOrElse(words, () => []),
+      word => word.length === 2 && /\p{L}/u.test(word),
+    ),
+    EffectString.toLowerCase,
+  );
 }
 
 /**
@@ -118,7 +130,7 @@ export function cachedRecallLexicalTerms(value: string): readonly string[] {
   return terms;
 }
 
-/** Stream the same normalized terms without retaining a body-sized token array. */
+/** Stream the same normalized terms without retaining a body-sized token array. A text of only short words gives none. */
 export function* iterateRecallLexicalTerms(value: string): IterableIterator<string> {
   for (const [token] of Effect.pipe(normalizeRecallSearchText(value), EffectString.matchAll(RECALL_TOKEN_PATTERN))) {
     if (!recallTokenIsSupported(token)) continue;

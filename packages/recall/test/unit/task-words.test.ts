@@ -1,4 +1,5 @@
 import {Array as EffectArray} from 'effect';
+import * as EffectString from 'effect/String';
 import {describe, expect, it} from 'vitest';
 import {rankRecallCandidates, type RecallCandidate} from '@threadnote/recall/rank';
 
@@ -107,18 +108,25 @@ describe('notes for a task without meaning scores', () => {
     expect(found('app login size', 'all', app)).toEqual([]);
   });
 
-  it('finds a note by its complete short topic when the title has other words', () => {
+  it('finds a note by its complete topic, also a short one, when the title has other words', () => {
     // A topic without Latin letters has a file name such as unknown-<hash>.md, and a heading in the text is the title.
+    // The part of a word in the text falls with the length of the note, so the text is long.
     const titled = (topic: string, title: string): RecallCandidate => ({
-      ...note(topic, 'The workers start at night.'),
+      ...note(topic, EffectString.repeat(40)('The workers start at night. ')),
       fields: {project: 'payments', title, topic},
     });
-    const notes = [titled('構築', 'unknown-69a6e416ef.md'), titled('npm', 'Package manager'), ...NOTES];
+    const notes = [
+      titled('構築', 'unknown-69a6e416ef.md'),
+      titled('npm', 'Package manager'),
+      titled('ci', 'Build rules'),
+      ...NOTES,
+    ];
     const answer = (query: string) => {
       const {confidence, results} = rankRecallCandidates(query, notes, {minimumScore: 0.3, unscoredUris: 'all'});
       return {answered: confidence.level !== 'no_answer', uris: EffectArray.map(results, hit => hit.candidate.uri)};
     };
-    for (const topic of ['構築', 'npm']) expect(answer(topic)).toEqual({answered: true, uris: [topic]});
+    for (const topic of ['構築', 'npm', 'ci']) expect(answer(topic)).toEqual({answered: true, uris: [topic]});
+    expect(answer('UI')).toEqual({answered: false, uris: []});
   });
 
   it('judges a rewrite of the task alone, and a clause only as a part of the task', () => {
