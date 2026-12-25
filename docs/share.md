@@ -166,9 +166,9 @@ and the CLI shows it at most once an hour. `threadnote doctor` shows it each tim
 sync. It also tells you when commits of your clone wait for a push, because an automatic sync does not send them.
 
 You can edit a shared file by hand in the worktree of the team. Run `share sync` directly after the edit: it commits and
-pushes your text. The automatic sync before a read does not. When it has something to bring in, it takes the edited file back from
-Git, because the remote is authoritative. It first copies your edit to `share/conflict-backups`. Recall and read then
-name the folder in the same way as a sync that did not finish, and `threadnote doctor` names it until the next
+pushes your text. The automatic sync before a read does not. When it has something to bring in, it takes the edited file
+back from Git, because the remote is authoritative. It first copies your edit to `share/conflict-backups`. Recall and
+read then name the folder in the same way as a sync that did not finish, and `threadnote doctor` names it until the next
 `share sync`, which prints it one more time. It does not copy a text that the team purged.
 
 When two people change different parts of one memory, `share sync` merges both edits and keeps the later time in the

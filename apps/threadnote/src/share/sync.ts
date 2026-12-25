@@ -652,8 +652,9 @@ const runShareSyncForTeam = Effect.fn('share.runShareSyncForTeam')(function* (
     return {...replay, clone, history};
   });
   const prepared = dryRun ? yield* Effect.as(fetch, undefined) : yield* prepare;
+  // With the remote position in HEAD, a rebase could only drop a merge commit with the text that a person typed in it.
   const pullResult =
-    prepared === undefined || prepared.history.head === prepared.history.upstream
+    prepared === undefined || prepared.history.base === prepared.history.upstream
       ? undefined
       : yield* runCommand(git, ['-C', worktree, 'rebase', '--merge', ...prepared.rebase], {allowFailure: true});
   if (dryRun) {

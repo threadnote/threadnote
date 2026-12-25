@@ -727,12 +727,12 @@ export const withoutUrlCredentials = (message: string) =>
   redactCredentialText(EffectString.replace(/(https?:\/\/)[^\s/'"]+@/giu, '$1<secret>@')(message));
 
 /** What Git says about a clone without a repository, or with a last commit that it cannot read. */
-const DAMAGED_CLONE = /not a git repository|bad object|appears to be broken|is corrupt|unable to read/u;
+const DAMAGED_CLONE = /not a git repository|bad object|appears to be broken|is corrupt/u;
 
 /**
  * Before a Git command runs in the clone of a team. `teams.json` can name a clone outside the home, for example in a
  * home from another computer. Threadnote does not use that clone. Without a clone in this home, or with one that Git
- * does not know as a repository, Git gives an error that does not help, and another sync cannot repair it. Only for a
+ * cannot read, Git gives an error that does not help, and another sync cannot repair it. Only for a
  * command that the user runs: an automatic check stores its warning, and the stored steps would show again after the
  * user did them.
  */
@@ -754,7 +754,7 @@ export const assertTeamCloneInHome = Effect.fn('share.assertTeamCloneInHome')(fu
         env: {...system.environment(), GIT_CEILING_DIRECTORIES: yield* pathDirname(worktree), LC_ALL: 'C'},
       },
     );
-    if (exitCode === 0 || !DAMAGED_CLONE.test(stderr)) return;
+    if (exitCode === 0 || !DAMAGED_CLONE.test(stderr) || EffectString.includes('Permission denied')(stderr)) return;
   }
   const file = yield* teamsFilePath(config);
   const parsed = parseJsonConfigObject((yield* readFileIfExists(file)) ?? '');
