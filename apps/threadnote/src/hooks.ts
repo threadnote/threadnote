@@ -419,7 +419,8 @@ export function runSessionStartHook(config: RuntimeConfig, options: HookRunnerOp
 
 function sessionStartRecallQueue(config: RuntimeConfig, options: HookRunnerOptions) {
   return Effect.gen(function* () {
-    // The recall index stays current in the background; the queue itself reads stored files.
+    // The recall index stays current in the background. The queue reads stored files, and it asks the index only which
+    // memories are replaced.
     if (options.dryRun !== true)
       yield* deferRecallReadMaintenance(config, {kind: 'synchronize', sources: true}).pipe(Effect.ignore);
     const selection = yield* selectProjectMemoryPointers(config, {
