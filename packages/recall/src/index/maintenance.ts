@@ -32,7 +32,10 @@ const CurrentMaintenance = Context.Reference<ScopedMaintenance | undefined>('rec
   defaultValue: () => undefined,
 });
 
-/** For a read that only looks: it asks for no refresh, also when the index is missing, stale or damaged. */
+/**
+ * For a read in this process that only looks: it asks for no refresh, also when the index is missing, stale or damaged.
+ * A read worker does not see it.
+ */
 export const RecallReadWithoutMaintenance = Context.Reference<boolean>('recall/ReadWithoutMaintenance', {
   defaultValue: () => false,
 });
