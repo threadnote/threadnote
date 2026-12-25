@@ -2,6 +2,7 @@ import {join} from '@threadnote/testing/node-path';
 import {userShell} from '@threadnote/platform/command';
 import {sharedTeamsCheck} from '@threadnote/threadnote/lifecycle';
 import {runSharePublish, runShareSync, syncSharedReposBeforeAgentRead} from '@threadnote/threadnote/effect/share';
+import {captureConsole} from '@threadnote/threadnote/effect/console';
 import {runRemember} from '@threadnote/threadnote/memory/index';
 import {runShareInit, runShareRemove, runShareStatus} from '@threadnote/threadnote/share/admin';
 import {Effect, FileSystem, pipe} from 'effect';
@@ -109,8 +110,19 @@ describe('the clone of a shared team', () => {
         const teams = join(home, 'share', 'teams.json');
         const recorded = join(root, 'elsewhere');
         const gitdir = join(home, 'share', 'teams', 'default.gitdir');
+        // The clone in the other place works, and it has a commit that is only there.
+        yield* commitIn(worktree, 'local work', {[noteFile('local-note')]: note('local-note', 'Local.')});
         yield* fs.rename(worktree, recorded);
         yield* fs.rename(gitdir, `${recorded}.gitdir`);
+        yield* fs.writeFileString(join(recorded, '.git'), `gitdir: ${recorded}.gitdir\n`);
+        yield* gitIn(root, 'config', '--file', join(`${recorded}.gitdir`, 'config'), 'core.worktree', recorded);
+        const oldClone = Effect.all({
+          files: fs.readDirectory(recorded),
+          log: gitIn(recorded, 'log', '--format=%H %s'),
+          status: gitIn(recorded, 'status', '--porcelain'),
+        });
+        const old = yield* oldClone;
+        expect(old.log).toContain('local work');
         const shell = userShell(process.platform);
         const share = `threadnote --home ${shell.quote(home)} share`;
         const missing = failureOf(runShareSync(config, {}));
@@ -150,13 +162,39 @@ describe('the clone of a shared team', () => {
         for (const address of ['ssh://git@example.com/team.git', 'git@example.com:team.git'])
           expect(yield* shown(address)).toContain(address);
         yield* fs.writeFileString(teams, text);
-        const old = yield* fs.readDirectory(recorded);
         yield* runShareRemove(config, {team: 'default'});
         yield* runShareInit(config, remote, {setDefault: true, team: 'default'});
+        yield* runShareStatus(config, {});
         yield* runShareSync(config, {});
         expect(yield* fs.exists(join(worktree, FILE))).toBe(true);
-        expect(yield* fs.readDirectory(recorded)).toEqual(old);
+        expect(yield* oldClone).toEqual(old);
       }),
+  );
+
+  rewriteTest('is used when it has its own Git folder and teams.json names paths outside the home', fixture =>
+    Effect.gen(function* () {
+      const {config, home, root, worktree} = fixture;
+      const fs = yield* FileSystem.FileSystem;
+      const teams = join(home, 'share', 'teams.json');
+      const gitdir = join(home, 'share', 'teams', 'default.gitdir');
+      yield* commitIn(worktree, 'local work', {[noteFile('local-note')]: note('local-note', 'Local.')});
+      const head = yield* gitIn(worktree, 'rev-parse', 'HEAD');
+      yield* fs.remove(join(worktree, '.git'));
+      yield* fs.rename(gitdir, join(worktree, '.git'));
+      const recorded = join(root, 'elsewhere');
+      yield* fs.writeFileString(
+        teams,
+        pipe(
+          yield* fs.readFileString(teams),
+          EffectString.replace(JSON.stringify(worktree), JSON.stringify(recorded)),
+          EffectString.replace(JSON.stringify(gitdir), JSON.stringify(`${recorded}.gitdir`)),
+        ),
+      );
+      const {output} = yield* captureConsole(runShareStatus(config, {}));
+      expect(output).toContain('Team: default');
+      expect(output).not.toContain('share remove');
+      expect(yield* gitIn(worktree, 'rev-parse', 'HEAD')).toBe(head);
+    }),
   );
 
   rewriteTest('is not removed with commits that are not pushed', ({config, home, worktree}) =>

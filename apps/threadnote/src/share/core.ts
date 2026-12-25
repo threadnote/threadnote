@@ -734,16 +734,12 @@ export const assertTeamCloneInHome = Effect.fn('share.assertTeamCloneInHome')(fu
   config: Pick<ShareRuntime, 'agentContextHome'>,
   team: ResolvedTeam,
 ) {
-  const missing = !(yield* exists(team.config.worktree))
-    ? 'worktree'
-    : !(yield* exists(team.config.gitdir))
-      ? 'gitdir'
-      : undefined;
-  if (missing === undefined) return;
+  // Not the gitdir: a clone with its own `.git` folder works without it, and `share remove` would delete that clone.
+  if (yield* exists(team.config.worktree)) return;
   const file = yield* teamsFilePath(config);
   const parsed = parseJsonConfigObject((yield* readFileIfExists(file)) ?? '');
   const entry = Predicate.isObject(parsed?.teams) ? parsed.teams[team.name] : undefined;
-  const recorded = Predicate.isObject(entry) ? entry[missing] : undefined;
+  const recorded = Predicate.isObject(entry) ? entry.worktree : undefined;
   if (typeof recorded !== 'string' || (yield* isInside(config.agentContextHome, recorded))) return;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -766,7 +762,7 @@ export const assertTeamCloneInHome = Effect.fn('share.assertTeamCloneInHome')(fu
   return yield* ShareOperationError.make({
     message:
       `${file} records the clone of shared team "${team.name}" outside this Threadnote home: ${recorded}. ` +
-      `Threadnote uses only a clone in its own home, and ${team.config[missing]} does not exist. ` +
+      `Threadnote uses only a clone in its own home, and ${team.config.worktree} does not exist. ` +
       `To make a new clone, run${shell.inShell} \`${share} remove --team ${team.name}\`, then \`${init}\`. ` +
       'Threadnote does not change the recorded folder.',
   });
