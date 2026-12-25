@@ -3,6 +3,7 @@ import * as Effect2 from 'effect';
 import * as EffectString from 'effect/String';
 import * as SqlClient from 'effect/sql/SqlClient';
 import {failFastIdentityPreparation} from './admission.js';
+import {RECALL_PREFERENCE_INDEX_KIND_PATH} from './eligibility.js';
 import * as RecallIndexIdentity from './identity.js';
 import type {RecallMetadataRow} from './read_policy.js';
 
@@ -23,7 +24,8 @@ export class RecallIndexSchemaIncompatible extends Schema.TaggedError<
 
 export const initializeRecallDatabase = Effect.fn('recall.initializeDatabase')(function* (sql: SqlClient.SqlClient) {
   yield* sql.unsafe('PRAGMA foreign_keys = ON');
-  yield* sql.unsafe((yield* failFastIdentityPreparation) ? 'PRAGMA busy_timeout = 0' : 'PRAGMA busy_timeout = 5000');
+  const busyTimeout = `PRAGMA busy_timeout = ${(yield* failFastIdentityPreparation) ? 0 : 5000}`;
+  yield* sql.unsafe(busyTimeout);
   yield* sql.unsafe(`
     CREATE TABLE IF NOT EXISTS metadata (
       key TEXT PRIMARY KEY NOT NULL,
@@ -150,6 +152,7 @@ export const initializeRecallDatabase = Effect.fn('recall.initializeDatabase')(f
   yield* sql.unsafe(
     'CREATE INDEX IF NOT EXISTS documents_authority_project_uri ON documents(approved_authoritative, project, uri)',
   );
+  yield* createRecallPreferenceIndex(sql, busyTimeout);
   yield* sql.unsafe('CREATE INDEX IF NOT EXISTS documents_workspace_scope_uri ON documents(workspace_scope, uri)');
   yield* sql.unsafe('CREATE INDEX IF NOT EXISTS postings_document_id ON postings(document_id)');
   yield* sql.unsafe(
@@ -202,4 +205,38 @@ export const initializeRecallDatabase = Effect.fn('recall.initializeDatabase')(f
       message: `Unsupported lexical index schema ${rows[0]?.value ?? 'unknown'}; expected ${RECALL_INDEX_DATABASE_VERSION}.`,
     });
   }
+});
+
+/**
+ * Existing databases get this index on a later open. It only makes reads faster, so an open does not wait for the
+ * write lock: when another connection holds it, the next writable open creates the index.
+ */
+const createRecallPreferenceIndex = Effect.fn('recall.createPreferenceIndex')(function* (
+  sql: SqlClient.SqlClient,
+  busyTimeout: string,
+) {
+  const existing =
+    yield* sql`SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'documents_legacy_preference'`;
+  if (existing.length > 0) return;
+  yield* sql.unsafe('PRAGMA busy_timeout = 0');
+  // SQLite can then use separate indexes for the project, projectless and legacy preference branches.
+  yield* sql
+    .unsafe(
+      `
+      CREATE INDEX IF NOT EXISTS documents_legacy_preference ON documents(json_extract(candidate_json, '${RECALL_PREFERENCE_INDEX_KIND_PATH}'))
+      WHERE json_extract(candidate_json, '${RECALL_PREFERENCE_INDEX_KIND_PATH}') = 'preference'
+    `,
+    )
+    .pipe(
+      Effect.catchIf(
+        error => error.reason._tag === 'LockTimeoutError',
+        () => Effect.void,
+      ),
+      // Building the index reads old rows before the normal candidate validation can request a rebuild.
+      Effect.catchIf(
+        error => error.reason.cause instanceof Error && error.reason.cause.message === 'malformed JSON',
+        () => Effect.fail(RecallIndexSchemaIncompatible.make({message: 'Invalid JSON in the lexical recall index.'})),
+      ),
+      Effect.ensuring(Effect.orDie(sql.unsafe(busyTimeout))),
+    );
 });
