@@ -84,6 +84,7 @@ import {
 import {openRebaseSteps} from './note_merge.js';
 import {isSharePurgedText, readSharePurgeTombstones} from './purge_tombstone.js';
 import {shareBranches} from './remote_positions.js';
+import {readShareReport, recordShareSyncNotices, reportKey} from './sync_notices.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -933,12 +934,13 @@ const makeBackupDirectory = Effect.fn('share.makeBackupDirectory')(function* (
   config: ShareRuntime,
   team: string,
   relativePath: string,
+  time = safeTimestamp(),
 ) {
   const directory = yield* pathJoin(
     config.agentContextHome,
     'share',
     'conflict-backups',
-    safeTimestamp(),
+    time,
     team,
     ...EffectString.split('/')(relativePath),
   );
@@ -972,16 +974,54 @@ const backupShareConflict = Effect.fn('share.backupShareConflict')(function* (
   return backupDir;
 });
 
-/** Keeps the old text of a file that an accepted rewrite of the remote removes. Returns its folder. */
+/** Keeps the old text of a file that a sync removes or replaces. Returns its folder. */
 export const backUpRewrittenFile = Effect.fn('share.backUpRewrittenFile')(function* (
   config: ShareRuntime,
   team: string,
   relativePath: string,
-  content: string,
+  content: string | Uint8Array,
+  time?: string,
 ) {
-  const directory = yield* makeBackupDirectory(config, team, relativePath);
+  const directory = yield* makeBackupDirectory(config, team, relativePath, time);
   yield* writeFile(yield* pathJoin(directory, 'previous.md'), content, 'utf8');
   return directory;
+});
+
+/**
+ * Copies the changed files of the clone before an automatic sync takes them back from Git, except a text that the team
+ * purged. A text of HEAD is no edit: Git can list its file each time, for example for its mode or for the case of its
+ * name. Records the folder for the user, also when the sync then stops, and returns it when there is a copy.
+ */
+export const backUpHandEdits = Effect.fn('share.backUpHandEdits')(function* (
+  config: ShareRuntime,
+  {config: {worktree}, name}: ResolvedTeam,
+  files: readonly string[],
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const time = safeTimestamp();
+  const folder = yield* portablePath(path.join(config.agentContextHome, 'share', 'conflict-backups', time, name));
+  const tree = yield* gitRequired(worktree, ['ls-tree', '-r', 'HEAD']);
+  const purges = yield* readSharePurgeTombstones(worktree);
+  const copies = yield* Effect.filter(files, file =>
+    Effect.gen(function* () {
+      const source = path.join(worktree, file);
+      if (!(yield* isShareFile(worktree, source))) return false;
+      const blob = EffectString.trim(yield* gitRequired(worktree, ['hash-object', '--', file]));
+      const content = yield* fs.readFile(source);
+      if (EffectString.includes(` ${blob}\t`)(tree)) return false;
+      if (isSharePurgedText(purges, 'threadnote://share/memory.md', content)) return false;
+      yield* backUpRewrittenFile(config, name, file, content, time);
+      return true;
+    }),
+  );
+  if (copies.length === 0) return undefined;
+  const earlier = yield* readShareReport(config, name, 'replaced');
+  yield* recordShareSyncNotices(
+    config,
+    new Map([[reportKey(name, 'replaced'), EffectArray.join([folder, ...earlier], '\n')]]),
+  );
+  return folder;
 });
 
 /**

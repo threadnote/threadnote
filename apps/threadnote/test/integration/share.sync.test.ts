@@ -571,7 +571,7 @@ describe('share sync git handling', () => {
     const headBefore = await gitOutput(['rev-parse', 'HEAD'], worktree);
 
     await expect(runSharePublish(config, sourceUri, {push: false, team: 'default'})).rejects.toThrow(
-      /in-progress Git operation/,
+      /has an unfinished Git operation/,
     );
 
     await expect(readFile(canonicalResourceFile(home, sourceUri), 'utf8')).resolves.toBe(replacementContent);

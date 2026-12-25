@@ -40,6 +40,10 @@ vi.mock('@threadnote/threadnote/effect/ai/enrichment', async importOriginal => {
 });
 
 const ok = (stdout = ''): CommandResult => ({exitCode: 0, stdout, stderr: ''});
+/** No Git operation is open: none of the six marker paths exists. */
+const noOpenGitOperation = ok('none-1\nnone-2\nnone-3\nnone-4\nnone-5\nnone-6\n');
+const gitAnswer = (_executable: string, args: readonly string[]) =>
+  Effect.succeed(args.includes('--git-path') ? noOpenGitOperation : ok());
 const fail = (stderr: string): CommandResult => ({exitCode: 1, stdout: '', stderr});
 
 async function makeRuntime(): Promise<RuntimeConfig> {
@@ -169,7 +173,7 @@ describe('remember shared replacement', () => {
     Effect.gen(function* () {
       const config = yield* Effect.promise(makeRuntime);
       homes.push(config.agentContextHome);
-      vi.mocked(utils.runCommand).mockReturnValue(Effect.succeed(ok()));
+      vi.mocked(utils.runCommand).mockImplementation(gitAnswer);
       const sharedUri = 'threadnote://user/test-user/memories/shared/default/durable/projects/orion-worker/lease.md';
       const file = ['durable', 'projects', 'orion-worker', 'lease.md'];
       const worktreeFile = join(config.agentContextHome, 'shared', 'default', ...file);
@@ -390,7 +394,7 @@ describe('remember shared replacement', () => {
     Effect.gen(function* () {
       const config = yield* Effect.promise(makeRuntime);
       homes.push(config.agentContextHome);
-      vi.mocked(utils.runCommand).mockReturnValue(Effect.succeed(ok()));
+      vi.mocked(utils.runCommand).mockImplementation(gitAnswer);
 
       yield* runRemember(config, {
         kind: 'durable',
@@ -423,7 +427,7 @@ describe('remember shared replacement', () => {
         if (executable === 'git' && args.includes('push')) {
           return Effect.succeed(fail('permission denied'));
         }
-        return Effect.succeed(ok());
+        return gitAnswer(executable, args);
       });
 
       const exit = yield* Effect.exit(

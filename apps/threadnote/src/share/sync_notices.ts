@@ -4,12 +4,18 @@ import {parseJsonConfigObject, readFileIfExists} from '../utils.js';
 import {pathJoin, readTeamsFile, rm, shownText, writeShareStateFile} from './core.js';
 
 /**
+ * `leftovers`: copies of purged text that a sync could not delete, one on each line, and the user must delete them.
+ * `replaced`: the folders with the hand edits that an automatic sync took back.
+ */
+export type ShareSyncReport = 'leftovers' | 'replaced';
+
+/**
  * Why the automatic sync of a team did not bring its notes up to date. A background worker runs that sync, so its
  * warnings reach nobody by themselves: a read shows the newest one of each team, and so does doctor.
  */
 export interface ShareSyncNotice {
-  /** The sync worked, but it names copies of purged text that the user must delete. */
-  readonly leftovers: boolean;
+  /** The sync worked, but the user must hear what it did. */
+  readonly report?: ShareSyncReport | undefined;
   readonly team: string;
   readonly message: string;
 }
@@ -23,12 +29,11 @@ const shownHere = new Map<string, readonly ShareSyncNotice[]>();
 const noticesPath = (config: ShareRuntime) => pathJoin(config.agentContextHome, 'share', 'sync-notices.json');
 const cliShownPath = (config: ShareRuntime) => pathJoin(config.agentContextHome, 'share', 'sync-notices-shown.json');
 
-const LEFTOVERS = ':leftovers';
 /**
- * The key of the copies that a sync after a purge could not delete, one on each line. A sync names them once, so only a
- * manual sync, which prints them for the user, ends this notice. A team name has no colon.
+ * The key of a report. A sync gives it once, so only a manual sync, which prints it for the user, ends this notice. A
+ * team name has no colon.
  */
-export const leftoversOf = (team: string) => `${team}${LEFTOVERS}`;
+export const reportKey = (team: string, report: ShareSyncReport) => `${team}:${report}`;
 
 const readEntries = Effect.fn('share.readSyncNoticeEntries')(function* (file: string) {
   const parsed = parseJsonConfigObject((yield* readFileIfExists(file)) ?? '');
@@ -69,50 +74,58 @@ export const readShareSyncNotices = Effect.fn('share.readSyncNotices')(function*
   if (entries.length === 0) return [];
   const configured = (yield* readTeamsFile(config)).teams;
   return EffectArray.flatMap(entries, ([key, message]): readonly ShareSyncNotice[] => {
-    const leftovers = EffectString.endsWith(LEFTOVERS)(key);
-    const team = leftovers ? EffectString.slice(0, -LEFTOVERS.length)(key) : key;
+    const [team = '', name] = EffectString.split(':')(key);
+    const report = name === 'leftovers' || name === 'replaced' ? name : undefined;
     return typeof message === 'string' && EffectRecord.has(configured, team) && teams?.includes(team) !== false
-      ? [{leftovers, message: shownText(message), team}]
+      ? [{message: shownText(message), report, team}]
       : [];
   });
 });
 
-export const readShareLeftovers = (config: ShareRuntime, team: string) =>
+export const readShareReport = (config: ShareRuntime, team: string, report: ShareSyncReport) =>
   Effect.map(Effect.flatMap(noticesPath(config), readEntries), entries =>
     EffectArray.flatMap(entries, ([key, message]) =>
-      key === leftoversOf(team) && typeof message === 'string'
+      key === reportKey(team, report) && typeof message === 'string'
         ? EffectArray.map(EffectString.split('\n')(message), shownText)
         : [],
     ),
   );
 
-const format = ({leftovers, message, team}: ShareSyncNotice) =>
-  leftovers
-    ? `Purged text can still be on this computer. ${message} Then run \`threadnote share sync --team ${team}\` to end this warning.`
-    : `Notes of shared team "${team}" can be out of date. ${EffectString.trim(message)}`;
+/** Short, with the newest folder first: an agent read has room for about 140 bytes. */
+export const replacedEdits = (folders: string) => `A team sync replaced hand edits. Copies: ${folders}`;
+
+const format = ({message, report, team}: ShareSyncNotice) => {
+  const end = `run \`threadnote share sync --team ${team}\` to end this warning.`;
+  if (report === 'leftovers') return `Purged text can still be on this computer. ${message} Then ${end}`;
+  if (report === 'replaced') return `${replacedEdits(message)}. When you have what you need, ${end}`;
+  return `Notes of shared team "${team}" can be out of date. ${EffectString.trim(message)}`;
+};
 
 /**
- * The line for a read of an agent session: each notice once, and again when it changed. An agent read has room for about
- * 140 bytes, so the line names only the teams and the command that gives the reason.
+ * The lines for a read of an agent session: each notice once, and again when it changed. An agent read has room for about
+ * 140 bytes, so the line of a sync that stopped names only the teams and the command that gives the reason.
  */
 export const shareSyncNoticesForSession = (config: ShareRuntime, teams?: readonly string[]) =>
   readShareSyncNotices(config, teams).pipe(
     Effect.map(all => {
-      const notices = EffectArray.filter(all, notice => !notice.leftovers);
+      const notices = EffectArray.filter(all, notice => notice.report !== 'leftovers');
       const shown = shownHere.get(config.agentContextHome) ?? [];
       // A notice that went away and comes back is new.
       shownHere.set(config.agentContextHome, notices);
       const next = EffectArray.filter(
         notices,
-        notice => !EffectArray.some(shown, ({message, team}) => message === notice.message && team === notice.team),
+        ({message, report, team}) =>
+          !EffectArray.some(shown, old => message === old.message && report === old.report && team === old.team),
       );
-      const names = EffectArray.join(
-        EffectArray.map(next, ({team}) => team),
-        ', ',
-      );
-      return next.length === 0
-        ? []
-        : [`Notes can be old: the automatic sync stopped. Run \`threadnote share sync\`. Shared team: ${names}.`];
+      const names = EffectArray.flatMap(next, ({report, team}) => (report === undefined ? [team] : []));
+      return [
+        ...(names.length === 0
+          ? []
+          : [
+              `Notes can be old: the automatic sync stopped. Run \`threadnote share sync\`. Shared team: ${EffectArray.join(names, ', ')}.`,
+            ]),
+        ...EffectArray.flatMap(next, ({message, report}) => (report === undefined ? [] : [replacedEdits(message)])),
+      ];
     }),
     Effect.orElseSucceed((): readonly string[] => []),
   );
@@ -125,7 +138,7 @@ export const shareSyncNoticesForCli = (config: ShareRuntime) =>
     const now = yield* Clock.currentTimeMillis;
     const file = yield* cliShownPath(config);
     const shown = new Map(yield* readEntries(file));
-    const keyOf = ({leftovers, team}: ShareSyncNotice) => (leftovers ? leftoversOf(team) : team);
+    const keyOf = ({report, team}: ShareSyncNotice) => (report === undefined ? team : reportKey(team, report));
     const isShown = (notice: ShareSyncNotice) => {
       const entry = shown.get(keyOf(notice));
       return (

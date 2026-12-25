@@ -60,6 +60,7 @@ import {
   parseJsonConfigObject,
   portablePath,
   readFileIfExists,
+  requiredExecutable,
   runCommand,
   shellQuote,
 } from '../utils.js';
@@ -727,28 +728,40 @@ export const withoutUrlCredentials = (message: string) =>
 
 /**
  * Before a Git command runs in the clone of a team. `teams.json` can name a clone outside the home, for example in a
- * home from another computer. Threadnote does not use that clone, and without one in this home, Git gives an error that
- * does not help. Only for a command that the user runs: an automatic check stores its warning, and the stored steps would
+ * home from another computer. Threadnote does not use that clone. Without a clone in this home, or with one that Git
+ * does not know as a repository, Git gives an error that does not help, and another sync cannot repair it. Only for a command that the user runs: an automatic check stores its warning, and the stored steps would
  * show again after the user did them.
  */
 export const assertTeamCloneInHome = Effect.fn('share.assertTeamCloneInHome')(function* (
   config: Pick<ShareRuntime, 'agentContextHome'>,
   team: ResolvedTeam,
 ) {
-  // Not the gitdir: a clone with its own `.git` folder works without it, and `share remove` would delete that clone.
-  if (yield* exists(team.config.worktree)) return;
+  const {access, gitdir, remote, worktree} = team.config;
+  const system = yield* SystemInfo;
+  const isMissing = !(yield* exists(worktree));
+  if (!isMissing) {
+    // Not the gitdir: a clone with its own `.git` folder works without it. Another failure, such as a clone of another
+    // user, is no reason to remove the clone.
+    const {exitCode, stderr} = yield* runCommand(
+      yield* requiredExecutable('git'),
+      ['-C', worktree, 'rev-parse', '--git-dir'],
+      {allowFailure: true, env: {...system.environment(), LC_ALL: 'C'}},
+    );
+    if (exitCode === 0 || !EffectString.includes('not a git repository')(stderr)) return;
+  }
   const file = yield* teamsFilePath(config);
   const parsed = parseJsonConfigObject((yield* readFileIfExists(file)) ?? '');
   const entry = Predicate.isObject(parsed?.teams) ? parsed.teams[team.name] : undefined;
   const recorded = Predicate.isObject(entry) ? entry.worktree : undefined;
-  if (typeof recorded !== 'string' || (yield* isInside(config.agentContextHome, recorded))) return;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const real = (value: string) => fs.realPath(value).pipe(Effect.orElseSucceed(() => value));
-  // The same home under another name: the clone is <home>/share/<folder>/<name>.
-  if ((yield* real(path.resolve(recorded, '..', '..', '..'))) === (yield* real(config.agentContextHome))) return;
-  const {access, remote} = team.config;
-  const shell = userShell((yield* SystemInfo).platform);
+  const isOutside =
+    typeof recorded === 'string' &&
+    !(yield* isInside(config.agentContextHome, recorded)) &&
+    // The same home under another name: the clone is <home>/share/<folder>/<name>.
+    (yield* real(path.resolve(recorded, '..', '..', '..'))) !== (yield* real(config.agentContextHome));
+  const shell = userShell(system.platform);
   const share = `threadnote --home ${shell.quote(config.agentContextHome)} share`;
   const init = EffectArray.join(
     [
@@ -760,13 +773,26 @@ export const assertTeamCloneInHome = Effect.fn('share.assertTeamCloneInHome')(fu
     ],
     ' ',
   );
+  // `share remove` refuses to delete a repository that it cannot read, or one with commits that are not pushed.
+  const kept = yield* Effect.filter([gitdir, yield* pathJoin(worktree, '.git')], isDirectory);
+  const remove = `${share} remove --team ${team.name}`;
+  const steps =
+    kept.length === 0
+      ? `run${shell.inShell} \`${remove}\`, then`
+      : `run${shell.inShell} \`${remove} --keep-files\`. Then move ${EffectArray.join(yield* Effect.filter([worktree, gitdir], exists), ' and ')} to another place, because commits that are not pushed can be there. Then run`;
   return yield* ShareOperationError.make({
-    message:
-      `${file} records the clone of shared team "${team.name}" outside this Threadnote home: ${recorded}. ` +
-      `Threadnote uses only a clone in its own home, and ${team.config.worktree} does not exist. ` +
-      '`share remove` deletes the notes that this home has of this team, but it first makes a copy of them and prints the folder. ' +
-      `To make a new clone, run${shell.inShell} \`${share} remove --team ${team.name}\`, then \`${init}\`. ` +
-      'Threadnote does not change the recorded folder.',
+    message: EffectArray.join(
+      [
+        isOutside
+          ? `${file} records the clone of shared team "${team.name}" outside this Threadnote home: ${recorded}. Threadnote uses only a clone in its own home, and`
+          : `The clone of shared team "${team.name}" is ${isMissing ? 'missing' : 'damaged'}:`,
+        isMissing ? `${worktree} does not exist.` : `Git finds no repository for ${worktree}.`,
+        '`share remove` deletes the notes that this home has of this team, but it first makes a copy of them and prints the folder.',
+        `To make a new clone, ${steps} \`${init}\`.`,
+        ...(isOutside ? ['Threadnote does not change the recorded folder.'] : []),
+      ],
+      ' ',
+    ),
   });
 });
 

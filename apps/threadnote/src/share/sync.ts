@@ -6,9 +6,9 @@ import {parseMemoryDocument} from '@threadnote/memory/document';
 import {memoryIdentityLockKey} from '@threadnote/memory/identity-alias';
 import {refreshRecallDerivedIndexesAfterCanonicalMutation} from '@threadnote/recall/mcp/refresh';
 import {withUserGitEnvironment} from '../hook_git.js';
-import {mergeMemoryEdits, openRebaseSteps} from './note_merge.js';
+import {assertNoOpenGitOperation, mergeMemoryEdits, openRebaseSteps} from './note_merge.js';
 import {notifySharePublished} from './publish_notification.js';
-import {leftoversOf, readShareLeftovers, recordShareSyncNotices} from './sync_notices.js';
+import {readShareReport, recordShareSyncNotices, replacedEdits, reportKey} from './sync_notices.js';
 
 import type {ShareInitOptions, ShareRuntime, ShareSyncOptions, ShareTeamConfig} from '../types.js';
 
@@ -22,6 +22,7 @@ import {
 } from '../utils.js';
 
 import {
+  backUpHandEdits,
   backUpRewrittenFile,
   assertSharedMemoryIdentityAvailable,
   conflictId,
@@ -188,8 +189,8 @@ const syncSharedRepos = Effect.fn('share.syncSharedRepos')(function* (
           const found = EffectArray.map(syncResult.success.leftovers ?? [], withoutUrlCredentials);
           if (found.length > 0) {
             // A sync names each copy only once, so the notice keeps the earlier ones.
-            const earlier = yield* readShareLeftovers(config, team);
-            notices.set(leftoversOf(team), EffectArray.join(new Set([...earlier, ...found]), '\n'));
+            const earlier = yield* readShareReport(config, team, 'leftovers');
+            notices.set(reportKey(team, 'leftovers'), EffectArray.join(new Set([...earlier, ...found]), '\n'));
           }
           if (syncResult.success.synced) {
             if (remainingBehind.has(team) && !unanswered.has(team)) yield* recordShareTeamSynced(config, team);
@@ -582,12 +583,8 @@ const runShareSyncForTeam = Effect.fn('share.runShareSyncForTeam')(function* (
         message: `Shared team "${team.name}" is read-only and has local worktree changes. Discard or move them before syncing; Threadnote will not auto-commit read-only teams.`,
       });
     }
-    if (!dryRun && (yield* isShareGitOperationInProgress(git, worktree))) {
-      // A commit here would take the conflict markers of the files as their content.
-      return yield* ShareOperationError.make({
-        message: `Worktree ${worktree} has an unfinished Git operation. ${yield* openRebaseSteps(worktree, team.name)}`,
-      });
-    }
+    // A commit here would take the conflict markers of the files as their content.
+    if (!dryRun) yield* assertNoOpenGitOperation(worktree, team.name);
     if (options.autoCommit === false) {
       return yield* ShareOperationError.make({
         message: `Worktree ${worktree} has uncommitted changes. Commit them yourself, or run \`threadnote share sync --team ${team.name}\` without --no-auto-commit.`,
@@ -728,13 +725,16 @@ const runShareSyncForTeam = Effect.fn('share.runShareSyncForTeam')(function* (
   if (!dryRun) {
     // It can still have the warning of an earlier check. The next automatic sync fetches again.
     yield* rm(yield* shareFetchReceiptPath(config, team.name), {force: true}).pipe(Effect.ignore);
-    for (const line of yield* readShareLeftovers(config, team.name))
+    for (const line of yield* readShareReport(config, team.name, 'leftovers'))
       yield* Console.warn(`share sync: an earlier automatic sync reported: ${line}`);
+    for (const folder of yield* readShareReport(config, team.name, 'replaced'))
+      yield* Console.warn(`share sync: ${replacedEdits(folder)}`);
     yield* recordShareSyncNotices(
       config,
       new Map([
         [team.name, pendingMemoryIngestWarnings(state, team.name)[0]],
-        [leftoversOf(team.name), undefined],
+        [reportKey(team.name, 'leftovers'), undefined],
+        [reportKey(team.name, 'replaced'), undefined],
       ]),
     );
   }
@@ -871,11 +871,16 @@ const runShareSyncQuiet = Effect.fn('share.runShareSyncQuiet')(function* (
       ],
     };
   }
-  const restoredPaths = yield* restoreTrackedSharedChanges(git, worktree);
+  let copies: string | undefined;
+  const restoredPaths = yield* restoreTrackedSharedChanges(git, worktree, files =>
+    Effect.map(backUpHandEdits(config, team, files), folder => {
+      copies = folder;
+    }),
+  );
   const restoreWarnings =
     restoredPaths.length > 0
       ? [
-          `Shared team "${team.name}" restored ${restoredPaths.length} tracked shared file change(s) from git before automatic sync because the remote is authoritative.`,
+          `Shared team "${team.name}" restored ${restoredPaths.length} tracked shared file change(s) from git before automatic sync because the remote is authoritative.${copies === undefined ? '' : ` Copies of the edits: ${copies}.`}`,
         ]
       : [];
   if (yield* hasUncommittedChanges(worktree)) {

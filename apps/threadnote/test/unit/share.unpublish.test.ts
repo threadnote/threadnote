@@ -44,6 +44,8 @@ interface UnpublishFixture {
 }
 
 const ok = (stdout = ''): CommandResult => ({exitCode: 0, stderr: '', stdout});
+/** No Git operation is open: none of the six marker paths exists. */
+const noOpenGitOperation = ok('none-1\nnone-2\nnone-3\nnone-4\nnone-5\nnone-6\n');
 
 function canonicalResourceFile(home: string, uri: string): string {
   return join(
@@ -109,6 +111,7 @@ function mockGit(
 ): void {
   let tracked = options.tracked !== false;
   vi.mocked(utils.runCommand).mockImplementation((_executable, args) => {
+    if (args.includes('--git-path')) return Effect.succeed(noOpenGitOperation);
     if (args.includes('ls-files') && args.includes('-u')) return Effect.succeed(ok());
     if (args.includes('ls-files')) return Effect.succeed(ok(tracked ? `${RELATIVE_PATH}\n` : ''));
     if (args.includes('show')) return Effect.succeed(ok(options.indexedContent ?? SHARED_CONTENT));

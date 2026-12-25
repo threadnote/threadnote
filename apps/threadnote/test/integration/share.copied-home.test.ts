@@ -1,7 +1,12 @@
 import {join} from '@threadnote/testing/node-path';
 import {userShell} from '@threadnote/platform/command';
 import {sharedTeamsCheck} from '@threadnote/threadnote/lifecycle';
-import {runSharePublish, runShareSync, syncSharedReposBeforeAgentRead} from '@threadnote/threadnote/effect/share';
+import {
+  runSharePublish,
+  runShareSync,
+  runShareUnpublish,
+  syncSharedReposBeforeAgentRead,
+} from '@threadnote/threadnote/effect/share';
 import {captureConsole} from '@threadnote/threadnote/effect/console';
 import {runRemember} from '@threadnote/threadnote/memory/index';
 import {runShareInit, runShareRemove, runShareSetUrl, runShareStatus} from '@threadnote/threadnote/share/admin';
@@ -135,8 +140,8 @@ describe('the clone of a shared team', () => {
         const shell = userShell(process.platform);
         const share = `threadnote --home ${shell.quote(home)} share`;
         const missing = failureOf(runShareSync(config, {}));
-        // The recorded clone is inside the home: Git reports that it is not there.
-        expect(yield* missing).not.toContain('share init');
+        // The recorded clone is inside the home.
+        expect(yield* missing).toContain(`${share} remove --team default\``);
         yield* fs.writeFileString(
           teams,
           pipe(
@@ -184,6 +189,44 @@ describe('the clone of a shared team', () => {
       }),
   );
 
+  rewriteTest('gets steps that work when it is missing or damaged in its home', ({config, home, remote, root}) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const unpushed = noteFile('local-note');
+      yield* commitIn(join(home, 'share', 'worktrees', 'default'), 'local work', {
+        [unpushed]: note('local-note', 'Local.'),
+      });
+      for (const [name, lost] of [
+        ['missing', ['worktrees', 'teams']],
+        ['no worktree', ['worktrees']],
+        ['no Git folder', ['teams']],
+        ['damaged', ['teams/default.gitdir/objects']],
+      ] as const) {
+        const copy = {...config, agentContextHome: join(root, name)};
+        const share = join(copy.agentContextHome, 'share');
+        yield* fs.copy(home, copy.agentContextHome);
+        yield* runShareStatus(copy, {});
+        for (const folder of lost) yield* fs.remove(join(share, folder), {recursive: true});
+        const message = yield* failureOf(runShareSync(copy, {}));
+        for (const command of [runShareStatus(copy, {}), runShareUnpublish(copy, URI, {})])
+          expect(yield* failureOf(command)).toContain('To make a new clone');
+        expect(message).not.toContain('threadnote share sync');
+        expect(message).toContain(' --team default --set-default`');
+        const keepFiles = EffectString.includes('--keep-files')(message);
+        expect(keepFiles).toBe(name === 'no worktree' || name === 'damaged');
+        yield* runShareRemove(copy, {keepFiles});
+        if (keepFiles) {
+          const [, folders = ''] = /Then move (.+) to another place/u.exec(message) ?? [];
+          for (const [index, folder] of EffectString.split(' and ')(folders).entries())
+            yield* fs.rename(folder, join(copy.agentContextHome, `old-${index}`));
+        }
+        yield* runShareInit(copy, remote, {setDefault: true, team: 'default'});
+        yield* runShareSync(copy, {});
+        expect(yield* fs.readFileString(canonicalResourceFile(copy.agentContextHome, URI))).toContain('Before.');
+      }
+    }),
+  );
+
   rewriteTest('is initialized again for each of two teams', ({config, home, remote, root, seed}) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -204,7 +247,7 @@ describe('the clone of a shared team', () => {
       const message = yield* failureOf(runShareInit(config, remote, {team: 'second'}));
       expect(message).toContain('share remove --team second`');
       expect(message).toContain('again with `--read-only` and `--set-default`.');
-      expect(message).not.toContain('share sync');
+      expect(message).not.toContain('threadnote share sync');
       const second = runShareInit(config, remote, {readOnly: true, setDefault: true, team: 'second'});
       expect(yield* failureOf(second)).not.toContain('--read-only');
       yield* runShareRemove(config, {team: 'second'});

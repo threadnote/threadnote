@@ -1,8 +1,8 @@
 import {Array as EffectArray, Effect, FileSystem, Path, String as EffectString} from 'effect';
 import {SystemInfo} from '@threadnote/platform/system';
-import {runCommand, shellQuote} from '../utils.js';
-import {isShareableMemoryPath, shownPath} from './core.js';
-import {gitRequired} from './git.js';
+import {requiredExecutable, runCommand, shellQuote} from '../utils.js';
+import {isShareableMemoryPath, ShareOperationError, shownPath} from './core.js';
+import {gitRequired, isShareGitOperationInProgress} from './git.js';
 import type {ShareClone} from './remote_positions.js';
 
 /** The header lines that each edit of a memory changes, so they always differ between two edits. */
@@ -94,7 +94,10 @@ export const openRebaseSteps = Effect.fn('share.openRebaseSteps')(function* (wor
         const [who, other] = stages.has('3')
           ? ['the team deleted', 'you changed']
           : ['you deleted', 'the team changed'];
-        return `${who} ${shownPath(file)} and ${other} it, so to keep it deleted ${shownPath(file) === file ? `run \`${git} rm -- ${shellQuote(file)}\`` : 'delete it with Git'}, or do nothing to bring it back for the team; `;
+        const newer = stages.has('3')
+          ? ''
+          : ' (its file there has the text of the team, and your personal copy can be older)';
+        return `${who} ${shownPath(file)} and ${other} it${newer}, so to keep it deleted ${shownPath(file) === file ? `run \`${git} rm -- ${shellQuote(file)}\`` : 'delete it with Git'}, or do nothing to bring it back for the team; `;
       }),
       ...(deleted.length > 5 ? [`do the same for ${deleted.length - 5} more deleted file(s); `] : []),
       ...(conflicts.length === 0 ? [] : [`run \`${git} add -u\`; then `]),
@@ -102,4 +105,15 @@ export const openRebaseSteps = Effect.fn('share.openRebaseSteps')(function* (wor
     '',
   );
   return `To finish it: ${resolve}run \`${git} -c core.editor=true rebase --continue\`, and then \`threadnote share sync --team ${team}\`. To go back to your version: run \`${git} rebase --abort\`.`;
+});
+
+/** Before a commit: during an open Git operation, Git would add it to the merge, or drop it when the user goes back. */
+export const assertNoOpenGitOperation = Effect.fn('share.assertNoOpenGitOperation')(function* (
+  worktree: string,
+  team: string,
+) {
+  if (yield* isShareGitOperationInProgress(yield* requiredExecutable('git'), worktree))
+    return yield* ShareOperationError.make({
+      message: `Worktree ${worktree} has an unfinished Git operation. ${yield* openRebaseSteps(worktree, team)}`,
+    });
 });

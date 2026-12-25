@@ -12,6 +12,7 @@ import {sha256HexSync} from '@threadnote/platform/sha256';
 import {exists, formatShellCommand, isDirectory, isFile, maybeRun, requiredExecutable, runCommand} from '../utils.js';
 
 import type {ChangedFile} from './core.js';
+import {assertNoOpenGitOperation} from './note_merge.js';
 import {assertNoPurgedText} from './purged_text.js';
 import {assertShareRemote, keptWork, sharePushArguments} from './remote_positions.js';
 
@@ -706,6 +707,7 @@ export function assertSharedWorktreeFileReady(
     if (dryRun) return;
     const safeRelativePath = assertSafeShareRelativePath(relativePath);
     const git = yield* requiredExecutable('git');
+    yield* assertNoOpenGitOperation(worktree, (yield* Path.Path).basename(worktree));
     const unmerged = yield* runCommand(git, ['-C', worktree, 'ls-files', '-u', '--', safeRelativePath], {
       allowFailure: true,
     });
@@ -723,11 +725,6 @@ export function assertSharedWorktreeFileReady(
     let tracked = false;
     let dirty = false;
     if (options.allowCleanTrackedReplacement === true) {
-      if (yield* isShareGitOperationInProgress(git, worktree)) {
-        return yield* ShareOperationError.make({
-          message: `Refusing to overwrite shared worktree file during an in-progress Git operation: ${safeRelativePath}. Resolve the operation first.`,
-        });
-      }
       const trackedResult = yield* runCommand(
         git,
         ['-C', worktree, 'ls-files', '--error-unmatch', '--', safeRelativePath],
@@ -834,9 +831,11 @@ const hasUncommittedChanges = Effect.fn('share.hasUncommittedChanges')(function*
   return Effect2.pipe(status, EffectString.trim).length > 0;
 });
 
-const restoreTrackedSharedChanges = Effect.fn('share.restoreTrackedSharedChanges')(function* (
+/** `backUp` gets the changed paths before Git replaces the files. */
+const restoreTrackedSharedChanges = Effect.fn('share.restoreTrackedSharedChanges')(function* <E, R>(
   git: string,
   worktree: string,
+  backUp: (relativePaths: readonly string[]) => Effect.Effect<void, E, R>,
 ) {
   const pathspecs = yield* existingShareablePathspecs(git, worktree);
   if (pathspecs.length === 0) {
@@ -869,6 +868,7 @@ const restoreTrackedSharedChanges = Effect.fn('share.restoreTrackedSharedChanges
   if (relativePaths.length === 0) {
     return [];
   }
+  yield* backUp(relativePaths);
   const restored = yield* runCommand(
     git,
     ['-C', worktree, 'restore', '--source=HEAD', '--staged', '--worktree', '--', ...pathspecs],

@@ -160,19 +160,29 @@ When an automatic sync does not finish, recall and read show the newest warning 
 and the CLI shows it at most once an hour. `threadnote doctor` shows it each time. The warning goes away after a good
 sync. It also tells you when commits of your clone wait for a push, because an automatic sync does not send them.
 
+You can edit a shared file by hand in the worktree of the team. Run `share sync` directly after the edit: it commits and
+pushes your text. The automatic sync before a read does not. When the team has news, it takes the edited file back from
+Git, because the remote is authoritative. It first copies your edit to `share/conflict-backups`, and recall, read and
+`threadnote doctor` name the folder until the next `share sync`. It does not copy a text that the team purged.
+
 When two people change different parts of one memory, `share sync` merges both edits and keeps the later time in the
 header. When they change the same text, the sync stops with an open Git rebase. The message names the files and the
 steps: edit the files, add them, continue the rebase, and sync again. A sync or a publish refuses a memory that still
 has the conflict markers of the merge. When one of you deleted the memory and the other changed it, the message says who
 did what, and gives the command that keeps it deleted.
 
-While a Git operation is open in the worktree of the team, `share conflict resolve` writes nothing. It also writes
-nothing when the clone and the remote both have new commits. Run `threadnote share sync --team TEAM` first.
+While a Git operation is open in the worktree of the team, publish, a replace of a shared memory, `share unpublish` and
+`share conflict resolve` write nothing and print the steps to finish it. `share conflict resolve` also writes nothing
+when the clone and the remote both have new commits. Run `threadnote share sync --team TEAM` first.
 
 When its push fails, for example because the remote has newer commits, `share publish` syncs the team once and tries
 again. If that sync stops, your personal copy stays. After a good sync, publish the memory again. When the team
 purged or deleted the memory, or purged its text, the publish stops and does not send it again. A replace of a shared
 memory and `share unpublish` follow the remote in the same way.
+
+`share unpublish` asks the remote first. When the team changed the memory after your last sync, it changes nothing: run
+`share sync`, then unpublish again, so that your personal copy has the newest text. When the remote does not answer, it
+continues with a warning, and the deletion waits in your clone for the next `share sync`.
 
 ## Change the remote address
 
@@ -367,7 +377,6 @@ configuration, and it does nothing when that setting is not `true`.
 - `share init` sets it for a new clone. The next `share sync` or automatic sync sets it for an older clone, and gives its
   files and the local store LF. This makes no commit.
 - `share sync` commits your edits first, and the team gets only the lines that you changed.
-- An automatic sync takes an edited shared file back from Git. To keep an edit, run `share sync` first.
 - If a file is in use, the next sync tries again.
 - Limit: a file with `eol=crlf` in the `.gitattributes` of the team keeps CRLF. Do not use `eol=crlf` for notes.
 

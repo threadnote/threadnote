@@ -13,6 +13,14 @@ import {runRemember} from '@threadnote/threadnote/memory/index';
 import {runSharePublishTool} from '@threadnote/threadnote/mcp/server/share';
 import {SHARE_PURGE_TOMBSTONE_FILE} from '@threadnote/threadnote/share/purge_tombstone';
 import {captureConsole} from '@threadnote/threadnote/effect/console';
+import {EffectMcpServerRegistry} from '@threadnote/threadnote/effect/ai/mcp';
+import {registerReadTool} from '@threadnote/threadnote/mcp/server/recall';
+import {syncSharedReposBeforeAgentRead} from '@threadnote/threadnote/share/index';
+import {
+  readShareReport,
+  shareSyncDoctorChecks,
+  shareSyncNoticesForCli,
+} from '@threadnote/threadnote/share/sync_notices';
 import {
   canonicalResourceFile,
   commitIn,
@@ -163,6 +171,120 @@ describe('two people change the same shared memory', () => {
       expect(JSON.stringify(yield* readMemoryWithRelocations(config, uri))).toContain('Mine.');
       expect(yield* stored(EDITED)).toContain('By a colleague.');
       expect(yield* (yield* FileSystem.FileSystem).readFileString(file)).toContain('Mine.');
+    }),
+  );
+
+  rewriteTest(
+    'an automatic sync copies a hand edit before Git replaces it, and names the folder until a manual sync',
+    fixture =>
+      Effect.gen(function* () {
+        const {config, onRemote, seed, sync, worktree} = fixture;
+        const fs = yield* FileSystem.FileSystem;
+        const other = noteFile('after-note');
+        const text = edit(3, 'First.', 'Typed in an editor.');
+        yield* commitIn(seed, 'colleague', {[other]: note('after-note', 'News.')});
+        yield* gitIn(seed, 'push', 'origin', 'main');
+        yield* writeIn(worktree, EDITED, text);
+        // Only another mode: Git lists the file each time, and there is no edit to keep.
+        yield* fs.chmod(join(worktree, other), 0o755);
+        yield* syncSharedReposBeforeAgentRead(config, undefined, {alwaysFetch: true});
+        const folders = yield* readShareReport(config, 'default', 'replaced');
+        expect(folders).toHaveLength(1);
+        const [folder = ''] = folders;
+        expect(yield* fs.readFileString(join(folder, EDITED, 'previous.md'))).toBe(text);
+        expect(yield* fs.exists(join(folder, other))).toBe(false);
+        expect(yield* onRemote(EDITED)).not.toContain('Typed');
+        const registry = new EffectMcpServerRegistry();
+        registerReadTool(registry, config, 'read_context', 'Read.');
+        const uri = `threadnote://user/denys/memories/shared/default/${EDITED}`;
+        const read = Effect.map(registry.invokeTool('read_context', {uri}), JSON.stringify);
+        // The read cuts the long path of the test home.
+        expect(yield* read).toContain(`Copies: ${EffectString.slice(0, 80)(folder)}`);
+        expect(yield* read).not.toContain('Copies:');
+        expect(yield* shareSyncNoticesForCli(config)).toEqual([expect.stringContaining(folder)]);
+        // A good automatic sync without an edit keeps the notice, and makes no other copy.
+        yield* commitIn(seed, 'colleague', {[other]: note('after-note', 'More news.')});
+        yield* gitIn(seed, 'push', 'origin', 'main');
+        yield* syncSharedReposBeforeAgentRead(config, undefined, {alwaysFetch: true});
+        expect(yield* readShareReport(config, 'default', 'replaced')).toEqual(folders);
+        expect(yield* shareSyncDoctorChecks(config)).toMatchObject([{status: 'warn'}]);
+        expect(yield* sync()).toContain(folder);
+        expect(yield* shareSyncDoctorChecks(config)).toEqual([]);
+      }),
+  );
+
+  rewriteTest('no write starts while a merge is open, and each one gives the steps of the sync', fixture =>
+    Effect.gen(function* () {
+      const {config, home, seed, stored, sync, worktree} = fixture;
+      const fs = yield* FileSystem.FileSystem;
+      yield* commitIn(seed, 'colleague', {[EDITED]: edit(2, 'First.', 'By a colleague.')});
+      yield* gitIn(seed, 'push', 'origin', 'main');
+      yield* commitIn(worktree, 'laptop', {[EDITED]: edit(3, 'First.', 'By the laptop.')});
+      expect(yield* failureOf(sync())).toContain('the rebase is open');
+      const file = yield* writePersonal(home);
+      const other = noteFile('after-note');
+      const uri = `threadnote://user/denys/memories/shared/default/${other}`;
+      const before = [yield* gitIn(worktree, 'rev-parse', 'HEAD'), yield* gitIn(worktree, 'status', '--porcelain')];
+      for (const write of [
+        runSharePublishEffect(config, PERSONAL, {}),
+        runRemember(config, {kind: 'durable', replace: uri, text: 'Another text.'}),
+        runShareUnpublishEffect(config, uri, {}),
+        runShareUnpublishEffect(config, uri, {dryRun: true, push: false}),
+      ]) {
+        const refused = yield* failureOf(write);
+        expect(refused).toContain('has an unfinished Git operation');
+        expect(refused).toContain(EDITED);
+        expect(refused).toContain('rebase --continue');
+      }
+      expect([yield* gitIn(worktree, 'rev-parse', 'HEAD'), yield* gitIn(worktree, 'status', '--porcelain')]).toEqual(
+        before,
+      );
+      expect(yield* stored(other)).toContain('After.');
+      expect(yield* fs.exists(file)).toBe(true);
+      expect(yield* fs.exists(canonicalResourceFile(home, `threadnote://user/denys/memories/${other}`))).toBe(false);
+    }),
+  );
+
+  rewriteTest('an unpublish changes nothing when the team changed the memory, and works after a sync', fixture =>
+    Effect.gen(function* () {
+      const {config, home, onRemote, seed, sync, worktree} = fixture;
+      const fs = yield* FileSystem.FileSystem;
+      const uri = `threadnote://user/denys/memories/shared/default/${EDITED}`;
+      const personal = canonicalResourceFile(home, `threadnote://user/denys/memories/${EDITED}`);
+      yield* commitIn(seed, 'colleague', {[EDITED]: edit(2, 'First.', 'By a colleague.')});
+      yield* gitIn(seed, 'push', 'origin', 'main');
+      const head = yield* gitIn(worktree, 'rev-parse', 'HEAD');
+      expect(yield* failureOf(runShareUnpublishEffect(config, uri, {}))).toContain(
+        'Run `threadnote share sync --team default`, then unpublish it again',
+      );
+      expect(yield* gitIn(worktree, 'rev-parse', 'HEAD')).toBe(head);
+      expect(yield* fs.exists(personal)).toBe(false);
+      yield* sync();
+      yield* runShareUnpublishEffect(config, uri, {});
+      expect(yield* fs.readFileString(personal)).toContain('By a colleague.');
+      expect(yield* failureOf(onRemote(EDITED))).not.toBe('no failure');
+    }),
+  );
+
+  rewriteTest('an unpublish without the remote keeps the deletion for the next sync', fixture =>
+    Effect.gen(function* () {
+      const {config, home, onRemote, remote, stored, sync} = fixture;
+      const fs = yield* FileSystem.FileSystem;
+      const uri = `threadnote://user/denys/memories/shared/default/${EDITED}`;
+      yield* fs.rename(remote, `${remote}-away`);
+      const {output} = yield* captureConsole(
+        Effect.map(failureOf(runShareUnpublishEffect(config, uri, {})), failure => {
+          expect(failure).toContain('git push failed');
+        }),
+      );
+      expect(output).toContain('cannot know if the team has a newer text');
+      yield* fs.rename(`${remote}-away`, remote);
+      yield* sync();
+      expect(yield* failureOf(onRemote(EDITED))).not.toBe('no failure');
+      expect(yield* stored(EDITED)).toBeUndefined();
+      expect(
+        yield* fs.readFileString(canonicalResourceFile(home, `threadnote://user/denys/memories/${EDITED}`)),
+      ).toContain('Original.');
     }),
   );
 
