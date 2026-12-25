@@ -379,7 +379,7 @@ function contextBriefCodeLinkMatchPriority(
 
 /** Why a brief shows no memory, and the next step. Fixed text only. Undefined when no gap names a reason. */
 export function contextBriefMissingMemoryText(gaps: readonly string[]): string | undefined {
-  if (gaps.includes(CONTEXT_BRIEF_NO_STORED_NOTES_GAP)) return 'No notes are stored yet.';
+  if (gaps.includes(CONTEXT_BRIEF_NO_STORED_NOTES_GAP)) return 'You have no notes yet.';
   if (gaps.includes('memory-recall-budget-exhausted'))
     return 'The memory read ran out of time, so a fitting note can exist. Call recall_context.';
   if (gaps.includes(CONTEXT_BRIEF_MEMORY_INDEX_NOT_READY_GAP))

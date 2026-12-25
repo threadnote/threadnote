@@ -6,7 +6,6 @@ import {parseMemoryDocument} from '@threadnote/memory/document';
 import {memoryIdentityLockKey} from '@threadnote/memory/identity-alias';
 import {refreshRecallDerivedIndexesAfterCanonicalMutation} from '@threadnote/recall/mcp/refresh';
 import {withUserGitEnvironment} from '../hook_git.js';
-import {redactCredentialText} from '@threadnote/platform/scrubber';
 import {mergeMemoryEdits, openRebaseSteps} from './note_merge.js';
 import {notifySharePublished} from './publish_notification.js';
 import {leftoversOf, readShareLeftovers, recordShareSyncNotices} from './sync_notices.js';
@@ -59,6 +58,7 @@ import {
   pathRelative,
   pathSeparator,
   readSharedInboundFileContent,
+  assertTeamCloneInHome,
   readTeamsFile,
   removeMemoryUri,
   resolveTeam,
@@ -74,6 +74,7 @@ import {
   workfileToResourceUri,
   writeMemoryFileChecked,
   writePendingReindexes,
+  withoutUrlCredentials,
   writeShareStateFile,
   isShareableMemoryPath,
 } from './core.js';
@@ -471,10 +472,6 @@ function parseFreshShareFetchReceipt(
   };
 }
 
-/** A Git message can have the credentials of the remote URL, also a token without a password. */
-const withoutUrlCredentials = (message: string) =>
-  redactCredentialText(EffectString.replace(/(https?:\/\/)[^\s/'"]+@/giu, '$1<secret>@')(message));
-
 function boundedShareFetchWarning(message: string): string {
   const warning = withoutUrlCredentials(message);
   return warning.length <= SHARE_FETCH_WARNING_MAXIMUM_LENGTH
@@ -543,6 +540,7 @@ const runShareSyncForTeam = Effect.fn('share.runShareSyncForTeam')(function* (
   team: ResolvedTeam,
   options: ShareSyncOptions,
 ) {
+  yield* assertTeamCloneInHome(config, team);
   const dryRun = options.dryRun === true;
   const git = yield* requiredExecutable('git');
   const worktree = team.config.worktree;

@@ -51,16 +51,17 @@ const countNotes: (
 
 /**
  * Notes are separated by user name. With a new user name, all notes seem to be lost, so this finding names their owner.
- * It is undefined when the current user has an own note, and that check stops at the first one. A synced note of a team
- * is not an own note.
+ * When the current user has an own note, only `always` gives a finding. The check for it stops at the first one. A
+ * synced note of a team is not an own note.
  */
-const findOtherUserNotes = Effect.fn('otherUserNotes.find')(function* (config: NotesOwner) {
+const findOtherUserNotes = Effect.fn('otherUserNotes.find')(function* (config: NotesOwner, always = false) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const current = uriSegment(config.user);
   const notesOf = (user: string) =>
     threadnoteStorageLayout(path, config.agentContextHome, config.account, user).userMemoriesRoot;
-  if ((yield* countNotes(notesOf(current), 1, 'shared')) > 0) return undefined;
+  const hasOwnNotes = (yield* countNotes(notesOf(current), 1, 'shared')) > 0;
+  if (hasOwnNotes && !always) return undefined;
   const users = yield* fs
     .readDirectory(path.dirname(path.dirname(notesOf(current))))
     .pipe(Effect.orElseSucceed((): string[] => []));
@@ -80,21 +81,31 @@ const findOtherUserNotes = Effect.fn('otherUserNotes.find')(function* (config: N
       : `add \`export THREADNOTE_USER=${user}\` to your shell profile. `) +
     'Open a new terminal, run `threadnote repair`, then restart your agents.';
   const start = `The current user "${current}" has no own notes in this home.`;
-  if (owners.length === 1) {
-    const [{count, user}] = owners;
-    return {
-      finding: `${start} ${count} ${count === 1 ? 'note belongs' : 'notes belong'} to user "${user}".`,
-      steps: `To use ${count === 1 ? 'it' : 'them'}, ${steps(user)}`,
-    };
-  }
   const sorted = EffectArray.sort(
     owners,
     Order.mapInput(Order.flip(Order.Number), (owner: {readonly count: number}) => owner.count),
   );
   const named = EffectArray.map(sorted.slice(0, MAX_NAMED_USERS), ({count, user}) => `"${user}" (${count})`);
   const more = owners.length - named.length;
+  const list = `${EffectArray.join(named, ', ')}${more > 0 ? ` and ${more} more` : ''}`;
+  if (hasOwnNotes)
+    return {
+      hasOwnNotes,
+      finding: `This home also has notes of ${list}. This is correct if more than one person uses it.`,
+      steps:
+        'If they are yours, see "Home or migration problems" in https://github.com/threadnote/threadnote/blob/main/docs/troubleshooting.md',
+    };
+  if (owners.length === 1) {
+    const [{count, user}] = owners;
+    return {
+      hasOwnNotes,
+      finding: `${start} ${count} ${count === 1 ? 'note belongs' : 'notes belong'} to user "${user}".`,
+      steps: `To use ${count === 1 ? 'it' : 'them'}, ${steps(user)}`,
+    };
+  }
   return {
-    finding: `${start} Other users have notes: ${EffectArray.join(named, ', ')}${more > 0 ? ` and ${more} more` : ''}.`,
+    hasOwnNotes,
+    finding: `${start} Other users have notes: ${list}.`,
     steps: `To use the notes of one user, for example "${sorted[0].user}", ${steps(sorted[0].user)}`,
   };
 });
@@ -132,8 +143,19 @@ export const otherUserNotesForBrief = Effect.fn('otherUserNotes.forBrief')(funct
   return isEmpty ? yield* text(config) : undefined;
 });
 
-/** A doctor row only when it applies. A new user of a shared home is a valid state, so it is no failure. */
+/**
+ * A doctor row while another user has notes. A home that two people share is a valid state, so it is no failure, and no
+ * warning when the current user has own notes too.
+ */
 export const otherUserNotesCheck = (config: NotesOwner) =>
-  Effect.map(otherUserNotesText(config), detail =>
-    detail === undefined ? [] : [{detail, name: 'notes of another user', status: 'warn' as const}],
+  Effect.map(findOtherUserNotes(config, true), found =>
+    found === undefined
+      ? []
+      : [
+          {
+            detail: `${found.finding} ${found.steps}`,
+            name: 'notes of another user',
+            status: found.hasOwnNotes ? ('ok' as const) : ('warn' as const),
+          },
+        ],
   );
