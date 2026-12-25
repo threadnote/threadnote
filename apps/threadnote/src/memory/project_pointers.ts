@@ -249,10 +249,10 @@ function orderSelection(selected: readonly Selected[], branch: string | undefine
     isWorkflowCloseout(record.metadata) ? 2 : pointer.kind === 'durable' ? 0 : 1;
   const others = EffectArray.filter(sorted, item => !taken.has(item));
   return {
-    handoffs: EffectArray.dedupeWith(
-      [...branchHandoffs, ...EffectArray.filter(sorted, item => item.pointer.kind === 'handoff')],
-      (left, right) => left === right,
-    ),
+    handoffs: [
+      ...branchHandoffs,
+      ...EffectArray.filter(sorted, item => item.pointer.kind === 'handoff' && !branchHandoffs.includes(item)),
+    ],
     items: [...first, ...others.sort((left, right) => groupOf(left) - groupOf(right))],
   };
 }

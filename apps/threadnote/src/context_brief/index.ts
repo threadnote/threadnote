@@ -70,7 +70,7 @@ import {
   type ContextBriefMemorySource,
 } from './memory_evidence.js';
 import {planContextBrief} from '@threadnote/context/planner';
-import {asksOnlyToResume} from '@threadnote/recall/task_words';
+import {asksOnlyToResume, hasResumeWord} from '@threadnote/recall/task_words';
 import {branchesNamedIn} from '../memory/project_pointers.js';
 import {resolveWorkspaceBranch, resolveWorkspaceRepoName} from '../utils.js';
 import {projectContextBrief} from '@threadnote/context/projector';
@@ -391,11 +391,11 @@ const withCodeRefPaths = Effect.fn('contextBrief.withCodeRefPaths')(function* (
 });
 
 /** A task without a mode that only asks to go on with earlier work resumes. A name of a branch or repository is no other work. */
-const withResumeMode = Effect.fn('contextBrief.withResumeMode')(function* (input: ContextBriefRequestV1 | unknown) {
+const withResumeMode = Effect.fn('contextBrief.withResumeMode')(function* (input: unknown) {
   if (!Predicate.isObject(input) || input.mode !== undefined || !Predicate.isString(input.task)) return input;
   const {scope, task} = input;
   // Read Git only for a task with a word such as "continue".
-  if (!Predicate.isObject(scope) || !Predicate.isString(scope.callerCwd) || !asksOnlyToResume(task, task)) return input;
+  if (!Predicate.isObject(scope) || !Predicate.isString(scope.callerCwd) || !hasResumeWord(task)) return input;
   const options = {cwd: scope.callerCwd, includeProcessCwd: false};
   const [branch = '', repository = ''] = yield* Effect.all([
     resolveWorkspaceBranch(options),

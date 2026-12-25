@@ -151,11 +151,14 @@ export function recallResumeWords(task: string, project = ''): readonly string[]
   return EffectArray.filter(resumeTitleWords(task, project), word => !ACTION_WORDS.has(word));
 }
 
+/** Whether a prompt has a word that can ask to go on, such as "continue". */
+export const hasResumeWord = (prompt: string): boolean =>
+  EffectArray.some(recallTitleWords(prompt), word => RESUME_WORDS.has(word) || CONTINUE_WORDS.has(word));
+
 /** Whether a prompt asks to go on with earlier work and with nothing else: "continue", but not "fix the tests" or "hi". */
 export function asksOnlyToResume(prompt: string, project = ''): boolean {
   return (
-    EffectArray.some(recallTitleWords(prompt), word => RESUME_WORDS.has(word) || CONTINUE_WORDS.has(word)) &&
-    EffectArray.every(resumeTitleWords(prompt, project), word => CONTINUE_WORDS.has(word))
+    hasResumeWord(prompt) && EffectArray.every(resumeTitleWords(prompt, project), word => CONTINUE_WORDS.has(word))
   );
 }
 

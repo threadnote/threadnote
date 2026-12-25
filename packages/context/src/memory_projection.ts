@@ -83,8 +83,8 @@ export function contextBriefResumeFocusUri(
 }
 
 /**
- * Where a coverage gap stands when the output is bounded. First comes the gap that says that no word of the task chose
- * the handoff. Then comes a read that stopped early or failed, or a ref outside the scope: the answer depends on it.
+ * Where a coverage gap stands when the output is bounded. First comes the gap that says that the task does not
+ * clearly name the handoff. Then comes a read that stopped early or failed, or a ref outside the scope: the answer depends on it.
  * Then come the gaps that say why evidence is missing or weak: a spent budget, unread or unmatched memory, no ready
  * graph (the other graph gaps follow from it), weak leads. The rest keep their own order, but a missing line of test
  * files never takes the place of another gap.
@@ -131,11 +131,12 @@ export function deriveContextBriefEvidenceState(input: {
 }): ContextBriefEvidenceState {
   const retainedMemories = [...input.activeHandoffs, ...input.durableDecisions];
   // Also a note that the output leaves out counts: it can give no warning and no gap.
-  const uncheckedMemory = EffectArray.some(
-    [...input.logical.activeHandoffs, ...input.logical.durableDecisions],
-    memory => memory.freshness === 'unknown',
-  );
-  const undecidedHandoff = contextBriefUndecidedHandoff(input.logical) !== undefined;
+  const uncertainMemory =
+    contextBriefUndecidedHandoff(input.logical) !== undefined ||
+    EffectArray.some(
+      [...input.logical.activeHandoffs, ...input.logical.durableDecisions],
+      memory => memory.freshness === 'unknown',
+    );
   if (input.logical.graph.codeGraphOff === true) {
     if (retainedMemories.length === 0) {
       if (contextBriefMemoryWasNotRead(input.logical.coverage.gaps)) return 'degraded';
@@ -145,7 +146,7 @@ export function deriveContextBriefEvidenceState(input: {
     const continued =
       input.logical.mode !== 'resume' ||
       EffectArray.some(retainedMemories, memory => memory.continuationCard !== undefined);
-    return continued && !uncheckedMemory && !undecidedHandoff && EffectArray.every(input.gaps, isContextBriefLexicalGap)
+    return continued && !uncertainMemory && EffectArray.every(input.gaps, isContextBriefLexicalGap)
       ? 'sufficient'
       : 'partial';
   }
@@ -186,8 +187,7 @@ export function deriveContextBriefEvidenceState(input: {
     // Compact card spans are presentation only; they never make a brief sufficient.
     (requiresSource && (input.logical.sourceDetail === true ? (input.sources?.length ?? 0) : 0) === 0) ||
     (requiresContinuation && !hasContinuation) ||
-    uncheckedMemory ||
-    undecidedHandoff ||
+    uncertainMemory ||
     mandatoryGap
   ) {
     return 'partial';
@@ -211,15 +211,13 @@ export function requiredContextBriefAgentMemoryItems<T extends {readonly id: str
 ): readonly T[] {
   const find = (matches: (item: T) => boolean) => EffectArray.findFirst(items, matches);
   if (logical.mode === 'resume') {
-    const [first] = logical.activeHandoffs;
-    return EffectArray.getSomes([
-      find(item =>
-        first === undefined
-          ? contextBriefRelationshipMemoryByUri(logical, item.id)?.continuationCard !== undefined
-          : item.id === first.uri,
-      ),
-      find(item => item.id === contextBriefUndecidedHandoff(logical)?.id),
-    ]);
+    const first =
+      logical.activeHandoffs[0] ??
+      EffectOption.getOrUndefined(
+        EffectArray.findFirst(logical.durableDecisions, memory => memory.continuationCard !== undefined),
+      );
+    const other = contextBriefUndecidedHandoff(logical);
+    return EffectArray.getSomes([find(item => item.id === first?.uri), find(item => item.id === other?.id)]);
   }
   if (responseFormat !== 'agent' || logical.mode !== 'explain' || logical.coverage.memory.codeAnchors !== undefined) {
     return [];

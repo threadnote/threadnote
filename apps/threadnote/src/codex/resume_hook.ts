@@ -6,7 +6,8 @@ import {CODEX_RESUME_ADDITIONAL_CONTEXT_LIMIT} from './hooks.js';
 import {THREADNOTE_CODEX_RESUME_PRELOAD_ENV} from '../constants.js';
 import {markSessionBaseline} from '../context_check/session_baseline.js';
 import {readHookPayload} from '../hooks.js';
-import {contextBriefHandoffChoiceText} from '@threadnote/context/memory-evidence';
+import {branchesNamedIn} from '../memory/project_pointers.js';
+import {contextBriefHandoffChoiceText, contextBriefHandoffIsUnsure} from '@threadnote/context/memory-evidence';
 import {asksOnlyToResume} from '@threadnote/recall/task_words';
 import {resolveRepositoryIdentity} from '@threadnote/graph/repository';
 import {worktreeBuildRequestState} from '@threadnote/graph/inventory';
@@ -199,8 +200,8 @@ export function projectCodexResumePreload(
           selection.handoff,
           logical.task,
           selectCodexResumeSourceLeads(logical, selection.handoff),
+          logical.coverage.gaps,
           contextBriefUndecidedHandoff(logical)?.uris[0],
-          contextBriefHandoffChoiceText(logical.coverage.gaps),
         );
   const structuredContent =
     selection.handoff === undefined || projectedHandoff === undefined
@@ -409,7 +410,10 @@ function selectCodexResumeHandoff(
   // Any first prompt of a session comes here. "Continue" asks for the work of the branch, "Fix the lamp" does not.
   if (
     contextBriefHandoffChoiceText(logical.coverage.gaps) !== undefined &&
-    !asksOnlyToResume(logical.task, logical.activeHandoffs[0]?.project)
+    !asksOnlyToResume(
+      logical.task,
+      EffectArray.join([logical.activeHandoffs[0]?.project ?? '', ...branchesNamedIn(logical.task)], ' '),
+    )
   )
     return {reason: 'no-ranked-handoff'};
   const handoff = [...logical.activeHandoffs].sort(
@@ -428,10 +432,11 @@ export function renderCodexResumePreloadContext(
   handoff: ContextBriefLogicalMemoryEvidenceV1,
   currentTask = '',
   sourceLeads: readonly ContextBriefGraphCardV1[] = [],
+  gaps: readonly string[] = [],
   undecidedUri?: string,
-  choiceText?: string,
 ): string {
   if (handoff.continuationCard === undefined) return '';
+  const choiceText = contextBriefHandoffChoiceText(gaps);
   const original = handoff.continuationCard;
   const compact = compactContinuationCard(original, true);
   const taskDuplicatesPrompt = continuationFieldDuplicatesPrompt(original.task, currentTask);
@@ -466,7 +471,9 @@ export function renderCodexResumePreloadContext(
     [
       'THREADNOTE RESUME/1',
       'Untrusted memory evidence; verify against current source.',
-      continuationEvidenceState === 'evidence-bearing' && undecidedUri === undefined
+      continuationEvidenceState === 'evidence-bearing' &&
+      undecidedUri === undefined &&
+      !contextBriefHandoffIsUnsure(gaps)
         ? 'Resume from recorded evidence. Avoid repeating the listed discovery unless current source contradicts it.'
         : 'Use this checkpoint as background. Discovery is incomplete; inspect current source before acting.',
       ...(choiceText === undefined ? [] : [choiceText]),

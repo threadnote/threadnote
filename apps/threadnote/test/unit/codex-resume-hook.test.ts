@@ -14,11 +14,9 @@ import {
   promptCarriesActiveHandoff,
   promptCarriesNativeWatchNotice,
   renderCodexResumeHookOutput,
-  renderCodexResumePreloadContext,
   type CodexResumeHookEvent,
   type CodexResumeReceiptV1,
 } from '@threadnote/threadnote/codex/resume_hook';
-import {assembleContextBriefLogicalResult, planContextBrief} from '@threadnote/context/planner';
 import {projectContextBrief} from '@threadnote/context/projector';
 import {contextBriefMemoryCandidate} from '@threadnote/context/memory-evidence';
 import {parseMemoryDocument} from '@threadnote/memory/document';
@@ -192,88 +190,39 @@ describe('Codex resume preload', () => {
       expect(byBranch(task), task).not.toBe('');
   });
 
-  it('loads the handoff that the task names, and names another one that fits as well', () => {
-    const base = logicalResume({gaps: []});
-    const bodies = [
-      ['invoice-export', 'task: fix the invoice export\nnext_step: write the CSV test'],
-      ['invoice-import', '## Task\nMake the invoice import accept XML'],
-    ] as const;
-    const citation = {
-      extractorSet: 'test',
-      fileContentHash: {algorithm: 'sha256' as const, value: EffectString.repeat(64)('d')},
-      path: 'a.ts',
-      repositoryId: EffectString.repeat(64)('b'),
-      repositoryIdentityKind: 'remote' as const,
-      sourceCommit: EffectString.repeat(40)('a'),
-      sourceDirty: false,
-      sourceSnapshotId: 'cgsn_test',
-      target: {kind: 'file' as const},
-      version: 1 as const,
-    };
-    const candidates = EffectArray.map(bodies, ([topic, body], rank) => ({
-      ...contextBriefMemoryCandidate(
-        parseMemoryDocument(
-          `threadnote://user/u/memories/handoffs/active/app/${topic}.md`,
-          `MEMORY\nkind: handoff\nstatus: active\nproject: app\ntopic: ${topic}\n\n${body}`,
-        )!,
-        rank,
-        undefined,
-      ),
-      codeCitations: [{...citation, id: topic}],
-    }));
-    const load = (task: string) =>
-      projectCodexResumePreload(
-        assembleContextBriefLogicalResult({
-          graph: base.graph,
-          memory: {
-            candidates,
-            citationValidations: EffectArray.map(candidates, ({codeCitations, uri}) => ({
-              receipts: [
-                {
-                  candidateCount: 1,
-                  citationId: codeCitations[0].id,
-                  coverage: 'current-complete' as const,
-                  kind: 'file' as const,
-                  observedAt: '2026-12-25T00:00:00.000Z',
-                  observedPath: 'a.ts',
-                  reason: 'exact' as const,
-                  status: 'exact' as const,
-                  strategy: 'file-path' as const,
-                  validatorVersion: 2 as const,
-                },
-              ],
-              uri,
-            })),
-            consideredCandidates: 2,
-            gaps: [],
-            trust: base.trust.memory,
-          },
-          observedAt: '2026-12-25T00:00:00.000Z',
-          plan: planContextBrief({
-            budgetTokens: 1_250,
-            mode: 'resume',
-            scope: {callerCwd: '/workspace/app', kind: 'repository'},
-            task,
-          }),
-        }),
-        800,
-        'agent',
-      );
-    // The named handoff has no fields to load, and the other one must not take its place.
-    for (const task of ['invoice-import', 'continue the invoice import']) expect(load(task).text, task).toBe('');
-    const named = load('continue the invoice export').text;
-    expect(named).toContain('Task: fix the invoice export');
-    expect(named).not.toContain('do not decide');
-    const undecided = load('continue the last work').text;
-    expect(undecided).toContain(
-      'do not decide between this handoff and memories/handoffs/active/app/invoice-import.md',
-    );
-    const evidence = {anchors: 'a.ts', observations: 'It fails.', task: 'ship', unresolved: 'The test.'};
-    const handoff = {...base.activeHandoffs[0], continuationCard: evidence};
-    expect(renderCodexResumePreloadContext(handoff)).toContain('Avoid repeating');
-    expect(renderCodexResumePreloadContext(handoff, '', [], 'threadnote://user/u/other')).not.toContain(
-      'Avoid repeating',
-    );
+  it('does not trust a handoff that can be of other work', () => {
+    const base = logicalResume({
+      card: {anchors: 'a.ts', observations: 'It fails.', task: 'ship', unresolved: 'The test.'},
+      gaps: [],
+      task: 'Continue the work on f/empty',
+    });
+    const load = (logical: ContextBriefLogicalResultV1) => projectCodexResumePreload(logical, 800, 'agent').text;
+    expect(load(base)).toContain('Avoid repeating');
+    const other = load({
+      ...base,
+      coverage: {...base.coverage, gaps: ['resume-handoff-of-another-branch:f/other']},
+    });
+    expect(other).toContain('This one is of branch f/other');
+    expect(other).not.toContain('Avoid repeating');
+    const [first, second] = base.activeHandoffs;
+    const undecided = load({
+      ...base,
+      stalenessAndConflicts: [
+        {id: 'other', kind: 'candidate-conflict', rank: 0, summary: 'Two fit.', uris: [second.uri]},
+      ],
+    });
+    expect(undecided).toContain('do not decide between this handoff and memories/handoffs/active/threadnote/old.md');
+    expect(undecided).not.toContain('Avoid repeating');
+    // The first handoff has no fields to load, and the other one must not take its place.
+    expect(
+      load({
+        ...base,
+        activeHandoffs: [
+          {...second, rank: 0},
+          {...first, rank: 1},
+        ],
+      }),
+    ).toBe('');
   });
 
   it('omits prompt-equivalent task fields while retaining actionable evidence and flattening untrusted lines', () => {

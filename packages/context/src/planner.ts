@@ -196,7 +196,7 @@ export function assembleContextBriefMemoryEvidence(input: {
     EffectArray.filter(memories, memory => memory.kind === 'handoff'),
     input.mode,
     input.task,
-    input.memory.branchHandoffUri,
+    input.memory.chosenHandoffUri,
   );
   return {
     memories,
@@ -376,13 +376,13 @@ function prioritizeHandoffs(
   memories: readonly ContextBriefMemoryEvidenceV1[],
   mode: ContextBriefPlanV1['mode'],
   task: string,
-  branchHandoffUri: string | undefined,
+  chosenHandoffUri: string | undefined,
 ): {
   readonly handoffs: readonly ContextBriefMemoryEvidenceV1[];
   readonly undecidedUri: string | undefined;
 } {
   if (mode !== 'resume') return {handoffs: stableMemories(memories), undecidedUri: undefined};
-  const branch = (memory: ContextBriefMemoryEvidenceV1): number => (memory.uri === branchHandoffUri ? 0 : 1);
+  const branch = (memory: ContextBriefMemoryEvidenceV1): number => (memory.uri === chosenHandoffUri ? 0 : 1);
   const fit = (memory: ContextBriefMemoryEvidenceV1): number => contextBriefResumeTaskAlignmentScore(task, memory);
   const form = (memory: ContextBriefMemoryEvidenceV1): number =>
     memory.freshness === 'fresh' && memory.continuationCard !== undefined ? 0 : 1;
@@ -398,7 +398,7 @@ function prioritizeHandoffs(
     (memory, rank) => ({...memory, rank}),
   );
   const [first, second] = handoffs;
-  const decided = second === undefined || first.uri === branchHandoffUri || 2 * fit(second) < fit(first);
+  const decided = second === undefined || first.uri === chosenHandoffUri || 2 * fit(second) < fit(first);
   return {handoffs, undecidedUri: decided ? undefined : second.uri};
 }
 

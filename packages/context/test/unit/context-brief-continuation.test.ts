@@ -464,13 +464,13 @@ describe('Context Brief continuation contracts', () => {
         uri: `threadnote://user/test/memories/handoffs/active/app/${topic}.md`,
       }),
     );
-    const resume = (task: string, candidates = [older, newer], budgetTokens = 1_250, branchHandoffUri?: string) => {
+    const resume = (task: string, candidates = [older, newer], budgetTokens = 1_250, chosenHandoffUri?: string) => {
       const {structuredContent, text} = projectContextBrief(
         assembleContextBriefLogicalResult({
           graph: {...graph(false), cards: [], codeGraphOff: true, contracts: [], gaps: []},
           memory: {
             ...emptyMemory(),
-            ...(branchHandoffUri === undefined ? {} : {branchHandoffUri}),
+            ...(chosenHandoffUri === undefined ? {} : {chosenHandoffUri}),
             candidates,
             citationValidations: EffectArray.map(candidates, ({codeCitations, uri}) =>
               exactCitationValidation(uri, codeCitations[0].id, 'a.ts'),

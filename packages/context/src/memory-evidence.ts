@@ -530,7 +530,7 @@ export function mergeContextBriefMemoryEvidence(
   }
   return {
     ...(codeLinked.codeAnchorCoverage === undefined ? {} : {codeAnchorCoverage: codeLinked.codeAnchorCoverage}),
-    ...(lexical.branchHandoffUri === undefined ? {} : {branchHandoffUri: lexical.branchHandoffUri}),
+    ...(lexical.chosenHandoffUri === undefined ? {} : {chosenHandoffUri: lexical.chosenHandoffUri}),
     candidates,
     consideredCandidates: lexical.consideredCandidates + codeLinked.consideredCandidates,
     gaps: stableUnique([...lexical.gaps, ...codeLinked.gaps]),
@@ -782,6 +782,9 @@ export function contextBriefTopicProjection(
   }
 }
 
+/** The score of a handoff that shares only one word with the task, and more than that word is in its topic. */
+export const CONTEXT_BRIEF_ONE_WORD_FIT = 1;
+
 /** Rank explicit continuation identity against the requested resume task without inspecting arbitrary body prose. */
 export function contextBriefResumeTaskAlignmentScore(
   task: string,
@@ -818,7 +821,7 @@ export function contextBriefResumeTaskAlignmentScore(
   if (topicWords.length > 0 && EffectArray.every(topicWords, word => query.words.has(word))) return 4 * score;
   if (matchedPhrases > 0 || matchedWords.size >= 2) return score;
   // One shared word is the weakest fit, and a word such as "fix" is none.
-  return EffectArray.some(recallResumeWords(task), word => matchedWords.has(word)) ? 1 : 0;
+  return EffectArray.some(recallResumeWords(task), word => matchedWords.has(word)) ? CONTEXT_BRIEF_ONE_WORD_FIT : 0;
 }
 
 function resumeAlignmentTerms(value: string): {

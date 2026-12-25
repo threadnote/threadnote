@@ -545,7 +545,7 @@ export interface ContextBriefMemoryCitationValidationV2 {
 export interface ContextBriefMemoryRetrievalV1 {
   readonly codeAnchorCoverage?: ContextBriefCodeAnchorCoverageV3;
   /** The handoff that a branch or the time chose for a resume task. It comes before the ones that the words choose. */
-  readonly branchHandoffUri?: string;
+  readonly chosenHandoffUri?: string;
   readonly candidates: readonly ContextBriefMemoryCandidateV1[];
   readonly citationValidations?: readonly ContextBriefMemoryCitationValidationV2[];
   readonly consideredCandidates: number;

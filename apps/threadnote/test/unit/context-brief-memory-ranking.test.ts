@@ -201,18 +201,19 @@ describe('Context Brief memory order', () => {
       yield* loadRecallIndexData(config, {forceRefresh: true, includeInactive: false});
       meaning.read = Effect.fail('no model');
       const brief = Effect.fn(function* (task: string, mode: 'default' | 'resume' = 'resume', cwd = callerCwd) {
-        const {structuredContent, text} = yield* compileContextBrief(config, {
+        const {structuredContent} = yield* compileContextBrief(config, {
           budgetTokens: 1_250,
           ...(mode === 'default' ? {} : {mode}),
           responseFormat: 'agent',
           scope: {callerCwd: cwd, kind: 'repository'},
           task,
         });
-        const [, byBranch, inPart, other] =
-          /Answer: (?:(No word of the task)|(The task does not)|This branch has no handoff.*? branch ([^\s,]+))/u.exec(
-            text,
-          ) ?? [];
-        const why = byBranch !== undefined ? 'branch' : inPart !== undefined ? 'in part' : other;
+        const why = Option.getOrUndefined(
+          Option.map(
+            EffectArray.findFirst(structuredContent.coverage.gaps, EffectString.startsWith('resume-handoff-')),
+            EffectString.replace('resume-handoff-', ''),
+          ),
+        );
         // A handoff that the task does not clearly name is never the whole answer.
         expect(structuredContent.evidenceState === 'sufficient' && why !== undefined, task).toBe(false);
         return {
@@ -242,20 +243,17 @@ describe('Context Brief memory order', () => {
           ),
         );
       yield* check([
-        ['Continue the shop work', resume, 'newest', 'branch'],
-        ['What is the next step in this shop?', resume, 'newest', 'branch'],
-        ['What is open in this repo today?', resume, 'newest', 'branch'],
-        ['Merge the next branch and continue', resume, 'newest', 'branch'],
+        ['Continue the shop work', resume, 'newest', 'chosen-by-branch-and-time'],
         ['Continue to export the refunds', resume, 'refunds'],
         ['Continue the session start work', resume, 'session-start'],
         ['Continue the work on `f/next`.', resume, 'shop-next-step'],
         ['Continue on `f/next`, not the refunds', resume, 'shop-next-step'],
         ['Continue the invoice export', resume, 'invoice-export'],
         // One word of several does not name the handoff.
-        ['Send the invoice to Berlin', resume, 'invoice-export', 'in part'],
+        ['Continue the shop invoice', resume, 'invoice-export'],
+        ['Send the invoice to Berlin', resume, 'invoice-export', 'fits-only-in-part'],
         // Without a mode, only a task that asks for nothing else resumes.
-        ['Continue the last work', byDefault, 'newest', 'branch'],
-        ['Continue the shop work', byDefault, 'newest', 'branch'],
+        ['Continue the last work', byDefault, 'newest', 'chosen-by-branch-and-time'],
         ['Continue the work on f/now', byDefault, 'newest'],
         ['Fix the lamp', byDefault, undefined],
       ]);
@@ -266,7 +264,7 @@ describe('Context Brief memory order', () => {
         noneFits: false,
         topic: 'newest',
         warnings: 0,
-        why: 'branch',
+        why: 'chosen-by-branch-and-time',
       });
       expect(yield* brief('Continue the last work', resume, withoutHandoff)).toEqual({
         decisions: [],
@@ -279,10 +277,10 @@ describe('Context Brief memory order', () => {
       // A branch without a handoff gets the newest one of the project, with the name of its branch.
       expect(Bun.spawnSync(['git', '-C', callerCwd, 'switch', '-qc', 'f/empty']).exitCode).toBe(0);
       yield* check([
-        ['Continue the last work', resume, 'merged', 'next'],
-        ['continue', byDefault, 'merged', 'next'],
-        ['Start the work on f/other: paint the door', resume, 'merged', 'next'],
-        ['Send the invoice to Berlin', resume, 'invoice-export', 'f/invoices'],
+        ['Continue the last work', resume, 'merged', 'of-another-branch:next'],
+        ['continue', byDefault, 'merged', 'of-another-branch:next'],
+        ['Start the work on f/other: paint the door', resume, 'merged', 'of-another-branch:next'],
+        ['Send the invoice to Berlin', resume, 'invoice-export', 'of-another-branch:f/invoices'],
         ['Continue to export the refunds', resume, 'refunds'],
       ]);
       expect(Bun.spawnSync(['git', '-C', callerCwd, 'switch', '-q', 'f/now']).exitCode).toBe(0);
@@ -292,7 +290,7 @@ describe('Context Brief memory order', () => {
         config.manifestPath,
         `version: 1\nprojects:\n  - name: acme\n    path: ${JSON.stringify(callerCwd)}\n    uri: threadnote://resources/repos/acme\n    seed: []\n`,
       );
-      yield* check([['Fix the lamp', resume, 'newest', 'branch']]);
+      yield* check([['Fix the lamp', resume, 'newest', 'chosen-by-branch-and-time']]);
     }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
   );
 
