@@ -6,6 +6,7 @@ import {isWorkflowRunArtifact} from '@threadnote/memory/workflow-record';
 import {classifyMemoryIdentityCandidates} from '@threadnote/recall/memory/identity';
 import {loadRecallMemoryIdentities} from '@threadnote/recall/index';
 import {parseResourceId} from '@threadnote/store/resource-id';
+import type {ScrubberResult} from '@threadnote/platform/scrubber';
 import type {ShareRuntime} from '../types.js';
 import {hasAuthoringTrailer} from '../workflow_automation/authoring_trailer.js';
 import {Effect} from 'effect';
@@ -39,6 +40,25 @@ export function sharePublishEligibilityError(
   }
   return `Refusing to publish ${sourceUri}: only active personal durable memories under durable/projects can be shared.`;
 }
+
+/**
+ * What stops a publish, where it is, and what helps. It never has the value. The line counts from the first line of the
+ * note text, because the header that Threadnote stores before it is not the text of the user. `redactOption` replaces
+ * local paths only, so the text names it only for a path.
+ */
+export const publicationBlocker = (content: string, scrub: ScrubberResult, redactOption: string): string => {
+  const {line, redactable} = scrub.blockedAt ?? {line: 0, redactable: false};
+  const isBlank = (text: string): boolean => Effect2.pipe(text, EffectString.trim) === '';
+  const [blankLines, rest] = EffectArray.span(Effect2.pipe(content, EffectString.split('\n')), isBlank);
+  const separatorLine = blankLines.length + EffectArray.takeWhile(rest, text => !isBlank(text)).length + 1;
+  const place = line > separatorLine ? `line ${line - separatorLine} of the note text` : 'the header of the note';
+  return (
+    `${scrub.blocker} in ${place}. ` +
+    (redactable
+      ? `Remove the path, or pass ${redactOption} to replace each local path.`
+      : 'Remove the value. The note can name the place where it is kept.')
+  );
+};
 
 /**
  * The refusal when the team already has a note at the address, or the same note at its second address. The shared note
