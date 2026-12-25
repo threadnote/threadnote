@@ -2,7 +2,11 @@ import {Array as EffectArray} from 'effect';
 import {Effect} from 'effect';
 import * as SqlClient from 'effect/sql/SqlClient';
 import {boundedRecallPhysicalCandidateLimit} from './query.js';
-import {recallEligibilityPolicyRestrictsCandidates, type RecallEligibilityPolicy} from '../eligibility.js';
+import {
+  normalizeRecallProjectNames,
+  recallEligibilityPolicyRestrictsCandidates,
+  type RecallEligibilityPolicy,
+} from '../eligibility.js';
 import {recallEligibilityPredicate} from './eligibility.js';
 import {
   POSTING_BM25_LENGTH_NORMALIZATION,
@@ -390,6 +394,38 @@ export function recallSelectionHasDocuments(
     .pipe(Effect.map(rows => rows.length > 0));
 }
 
+// The index path reads each eligible row in random order and sorts them; the default path walks documents_logical_key.
+// In the worst measured case (keys in row order, small rows) they cost the same when 20% of the documents are eligible.
+const PREFERENCE_INDEX_MAX_ELIGIBLE_SHARE = 1 / 8;
+
+/** Reads at most the allowed share of a covering project index to decide if the eligible documents are few. */
+function recallProjectSelectionIsSmall(
+  sql: SqlClient.SqlClient,
+  eligibility: RecallEligibilityPolicy | undefined,
+  documentCount: number,
+) {
+  // For approved-authoritative reads SQLite selects the authority index instead.
+  if (eligibility?.kind !== 'candidate-policy' || eligibility.authority !== 'any') return Effect.succeed(false);
+  const {projects} = eligibility;
+  if (projects.mode !== 'projectless-only' && projects.mode !== 'allow-projects-and-projectless')
+    return Effect.succeed(false);
+  const names = projects.mode === 'projectless-only' ? [] : normalizeRecallProjectNames(projects.projects);
+  // SQLite scans the full index for an empty IN list.
+  const selected =
+    names.length === 0
+      ? 'd.project IS NULL'
+      : `(d.project IS NULL OR d.project IN (${EffectArray.join(
+          EffectArray.map(names, () => '?'),
+          ', ',
+        )}))`;
+  return sql
+    .unsafe(`SELECT 1 FROM documents AS d WHERE ${selected} LIMIT 1 OFFSET ?`, [
+      ...names,
+      Math.floor(documentCount * PREFERENCE_INDEX_MAX_ELIGIBLE_SHARE),
+    ])
+    .pipe(Effect.map(rows => rows.length === 0));
+}
+
 export function selectRecallQueryTermStatistics(
   sql: SqlClient.SqlClient,
   terms: readonly string[],
@@ -424,6 +460,14 @@ export function selectRecallQueryTermStatistics(
       : workspace.restricted
         ? ' INDEXED BY documents_workspace_scope_uri'
         : '';
+    const usePreferenceIndex =
+      !uriScope.restricted &&
+      !workspace.restricted &&
+      options.project === undefined &&
+      (yield* recallProjectSelectionIsSmall(sql, options.eligibility, corpusStatistics.documentCount));
+    const aggregateScope = usePreferenceIndex
+      ? recallEligibilityPredicate('d', options.eligibility, undefined, true)
+      : scope;
     const aggregateRows = yield* sql.unsafe<{
       readonly document_count: number;
       readonly total_document_length: number;
@@ -432,10 +476,10 @@ export function selectRecallQueryTermStatistics(
        FROM (
          SELECT d.logical_key, MAX(d.document_length) AS document_length
          FROM documents AS d${indexHint}
-         WHERE ${scope.sql}
+         WHERE ${aggregateScope.sql}
          GROUP BY d.logical_key
        )`,
-      scope.params,
+      aggregateScope.params,
     );
     // A URI range hint prevents rowid lookup from a matching term posting and
     // can rescan the authorized range for each match. Keep authorization in
