@@ -34,7 +34,7 @@ import {
   writeSharedWorktreeFile,
   sharedForgetNotice,
 } from '../../share/index.js';
-import {relocateToArchive} from '../../memory/archive.js';
+import {assertOriginalRemains, originalLostReason, relocateToArchive} from '../../memory/archive.js';
 import {currentPackageVersion} from '../../utils.js';
 import {errorMessage} from '@threadnote/platform/errors';
 import {
@@ -313,12 +313,21 @@ export function archiveMemoryForCompact(
           };
         }
         invalidatedUris.push(archiveUri);
-        // Not `forgetResourceWithRetry`: it waits for the lock of all code anchors, and a holder of that lock can wait
-        // for the lock of this note. A new copy has no code anchors.
-        const rollBackArchive = removeResourceWithRetry('threadnote-native', config, archiveUri);
+        const warning = yield* relocateToArchive(config, {
+          archiveUri,
+          content: action.expectedContent,
+          uri: action.uri,
+        });
+        const rollBackArchive = Effect.fnUntraced(function* (error: unknown) {
+          yield* assertOriginalRemains(config, {archiveUri, error, uri: action.uri});
+          yield* discardMemoryRelocation(config, action.uri);
+          // Not `forgetResourceWithRetry`: it waits for the lock of all code anchors, and a holder of that lock can wait
+          // for the lock of this note. A new copy has no code anchors.
+          return yield* removeResourceWithRetry('threadnote-native', config, archiveUri);
+        });
         const [currentSource] = yield* readMemoryRecordsByUri(config, [action.uri]);
         if (!currentSource || currentSource.content !== action.expectedContent) {
-          const rolledBack = yield* rollBackArchive;
+          const rolledBack = yield* rollBackArchive(originalLostReason(action.uri));
           return {
             content: [
               {
@@ -331,28 +340,13 @@ export function archiveMemoryForCompact(
             isError: true,
           };
         }
-        const warning = yield* relocateToArchive(config, {
-          archiveUri,
-          content: action.expectedContent,
-          uri: action.uri,
-        });
         const removedOriginal = yield* forgetResourceWithRetry(
           config,
           action.uri,
           false,
           action.expectedContent,
           true,
-        ).pipe(
-          Effect.tapError(() =>
-            Effect.gen(function* () {
-              // The removal can also fail after the note is gone. Then the archived copy is the only one.
-              const [kept] = yield* readMemoryRecordsByUri(config, [action.uri]);
-              if (kept === undefined) return;
-              yield* discardMemoryRelocation(config, action.uri);
-              yield* rollBackArchive;
-            }),
-          ),
-        );
+        ).pipe(Effect.tapError(rollBackArchive));
         const [content] = archiveResult.content;
         const stored = content?.type === 'text' ? content.text : 'Archived memory stored.';
         const text = warning === undefined ? stored : `${stored}\n${warning}`;
@@ -585,7 +579,8 @@ const readSharedPublicationMemory = Effect.fn('mcpServer.readSharedPublicationMe
   if (content === undefined) return undefined;
   const record = parseMemoryDocument(uri, content);
   if (!record) return yield* McpServerOperationError.make({message: `Invalid shared memory: ${uri}`});
-  return record;
+  // The content of a record is trimmed. A fingerprint for the store needs the exact text of the file.
+  return {...record, storedContent: content};
 });
 
 /**
@@ -786,14 +781,6 @@ function writeDurableMemoryResolved(config: RuntimeConfig, params: WriteDurableM
           );
         }
       }
-      for (const source of params.expectedSourceContent ?? []) {
-        const [currentSource] = yield* readMemoryRecordsByUri(config, [source.uri]);
-        if (!currentSource || currentSource.content !== source.content) {
-          return argumentError(
-            `Memory ${source.uri} changed after this mutation was planned. Re-run the operation before writing.`,
-          );
-        }
-      }
       yield* verifyAuthoredMemoryRelationTargetIdentities(config, params.expectedSourceContent ?? []);
       if (params.replaceUri && isInSharedNamespace(config, params.replaceUri)) {
         if (params.deferredCodeAnchor) {
@@ -990,12 +977,6 @@ export function writeCursorCloudSharedMemory(
           ...memoryIdentityWriteLockKeys(prepared.finalMetadata.memoryId, params.expectedSourceContent ?? []),
         ],
         Effect.gen(function* () {
-          for (const source of params.expectedSourceContent ?? []) {
-            const currentSource = yield* readSharedPublicationMemory(config, source.uri);
-            if (!currentSource || currentSource.content !== source.content) {
-              return argumentError('A relation target changed during the write; refresh memory and retry.');
-            }
-          }
           yield* verifyAuthoredMemoryRelationTargetIdentities(config, params.expectedSourceContent ?? []);
           const existingTarget = yield* readSharedPublicationMemory(config, targetUri);
           const resumed = publication?.resume === true && existingTarget?.content === prepared.memory;
@@ -1067,7 +1048,9 @@ export function writeCursorCloudSharedMemory(
               content,
               {
                 mode: existingTarget ? 'replace' : 'create',
-                ...(existingTarget ? {expectedFingerprint: yield* store.fingerprint(existingTarget.content)} : {}),
+                ...(existingTarget
+                  ? {expectedFingerprint: yield* store.fingerprint(existingTarget.storedContent)}
+                  : {}),
               },
               verifyAuthoredMemoryRelationTargetIdentities(config, params.expectedSourceContent ?? []),
             );

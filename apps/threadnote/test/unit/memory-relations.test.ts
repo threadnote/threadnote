@@ -4,7 +4,11 @@ import {it as effectIt} from '@effect/vitest';
 import {Effect, FileSystem, Path} from 'effect';
 import fc from 'fast-check';
 import {describe, expect, it} from 'vitest';
+import {EffectMcpServerRegistry} from '@threadnote/threadnote/effect/ai/mcp';
+import {captureConsole} from '@threadnote/threadnote/effect/console';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
+import {registerStoreTool} from '@threadnote/threadnote/mcp/server/store';
+import {runRemember} from '@threadnote/threadnote/memory/commands';
 import {
   MAX_MEMORY_RELATIONS,
   MEMORY_RELATION_TYPES,
@@ -21,6 +25,7 @@ import {
 } from '@threadnote/threadnote/memory/relations';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {provideTestLayer} from '../helpers/effect-layer.js';
+import * as EffectString from 'effect/String';
 
 describe('memory relation authoring', () => {
   it('parses all five CLI relation types and rejects malformed or non-memory targets', () => {
@@ -220,6 +225,43 @@ describe('memory relation authoring', () => {
         }),
       );
       expect(errorMessage(self)).toContain('cannot relate to itself');
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('saves with files that end with a line break, by the tool and by the command', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-memory-relations-line-break-'});
+      const config = yield* relationConfig(fs, path, home);
+      const endWithLineBreak = (uri: string) =>
+        fs.writeFileString(
+          path.join(home, 'data', config.account, EffectString.replace('threadnote://', '')(uri)),
+          '\n',
+          {flag: 'a'},
+        );
+      const server = new EffectMcpServerRegistry();
+      registerStoreTool(server, config, 'remember_context', 'Store memory.');
+      const personal = yield* writeMemory(fs, path, config, 'line-break', 'tn_line_break', 'active');
+      const shared = yield* writeSharedMemory(fs, path, config, 'line-break-shared', 'tn_line_break_shared');
+      const note = {kind: 'durable', project: 'threadnote', text: 'Source.'} as const;
+      for (const [topic, target] of [
+        ['to-personal', personal],
+        ['to-shared', shared],
+      ] as const) {
+        yield* endWithLineBreak(target);
+        const relations = [{type: 'depends_on', uri: target}];
+        const stored = yield* server.invokeTool('remember_context', {...note, relations, topic});
+        expect(JSON.stringify(stored), topic).toContain('Stored memory');
+        const replaceUri = `threadnote://user/${config.user}/memories/durable/projects/threadnote/${topic}.md`;
+        yield* endWithLineBreak(replaceUri);
+        const replaced = yield* server.invokeTool('remember_context', {...note, relations, replaceUri, topic});
+        expect(JSON.stringify(replaced), topic).toContain('Updated existing memory');
+        yield* endWithLineBreak(replaceUri);
+        yield* captureConsole(
+          runRemember(config, {...note, relations: [`depends_on=${target}`], replace: replaceUri, topic}),
+        );
+      }
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 

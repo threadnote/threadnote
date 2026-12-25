@@ -271,6 +271,6 @@ export const runRetireHandoffs = Effect.fn('handoffRetirement.run')(function* (
     );
   const {archived, failed} = yield* applyRetirement(config, plan);
   yield* Console.log(
-    `Archived ${archived} handoff(s).${failed > 0 ? ` ${failed} could not be archived and stay active.` : ''}`,
+    `Archived ${archived} handoff(s).${failed > 0 ? ` ${failed} failed: each one is still active or already in the archive.` : ''}`,
   );
 });

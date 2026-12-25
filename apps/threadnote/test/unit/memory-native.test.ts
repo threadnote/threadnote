@@ -35,6 +35,7 @@ import {LocalModelCatalog} from '@threadnote/inference/models/catalog';
 import {selectLocalModel} from '@threadnote/inference/models/selection';
 import {LocalModelStore, type LocalModelStoreShape} from '@threadnote/inference/models/store';
 import {loadRecallIndex, loadRecallIndexData} from '@threadnote/recall/index';
+import {recallResourceInvalidationLayer} from '@threadnote/recall/resource-invalidation';
 import {prepareRecallSections} from '@threadnote/recall/runtime';
 import {
   createMemoryCodeCitation,
@@ -823,6 +824,49 @@ describe('native memory workflow', () => {
         // Nor does a receipt stay.
         yield* store.remove(location, uriOf('kept'));
         expect(Exit.isFailure(yield* Effect.exit(opened('kept')))).toBe(true);
+
+        // Another program can delete the file after the check of the store. Then the removal fails, and the archived copy
+        // is the only one.
+        const racing = yield* ResourceStore.pipe(
+          provideTestLayer(ResourceStore.layer.pipe(Layer.provide(recallResourceInvalidationLayer))),
+          Effect.provideService(
+            FileSystem.FileSystem,
+            FileSystem.FileSystem.of({
+              ...fs,
+              remove: (target, options) =>
+                /\/gone-\w+\.md$/u.test(target)
+                  ? Effect.andThen(fs.remove(target), fs.remove(target, options))
+                  : fs.remove(target, options),
+            }),
+          ),
+        );
+        // Or it deletes the file before the removal starts.
+        const losing = (topic: string) => {
+          const lose = (uri: string) =>
+            EffectString.includes('/archived/')(uri) ? store.remove(location, uriOf(topic)) : Effect.void;
+          return ResourceStore.of({
+            ...store,
+            write: (target, uri, content, options) =>
+              store.write(target, uri, content, options).pipe(Effect.tap(() => lose(uri))),
+            writeChecked: (target, uri, content, options, check) =>
+              store.writeChecked(target, uri, content, options, check).pipe(Effect.tap(() => lose(uri))),
+          });
+        };
+        const byTool = (topic: string) => Effect.map(archive(topic), result => JSON.stringify(result.content));
+        const byCommand = (topic: string) => Effect.map(Effect.flip(runArchive(config, uriOf(topic), {})), String);
+        for (const [topic, run, failing, reason] of [
+          ['gone-tool', byTool, racing, 'Resource remove failed'],
+          ['gone-command', byCommand, racing, 'Resource remove failed'],
+          ['lost-tool', byTool, losing('lost-tool'), 'gone or not readable'],
+          ['lost-command', byCommand, losing('lost-command'), 'gone or not readable'],
+        ] as const) {
+          yield* save(topic);
+          const message = yield* run(topic).pipe(Effect.provideService(ResourceStore, failing));
+          const note = yield* opened(topic);
+          expect(note, topic).toMatchObject({status: 'archived', topic});
+          expect(message, topic).toContain(reason);
+          expect(message, topic).toContain(note.canonicalUri);
+        }
 
         // The store does not clear the receipt of the first archive, so the second one cannot have its own.
         yield* save('unlinked');

@@ -333,7 +333,7 @@ describe('MCP personal-memory schema rewrite guard', () => {
         );
 
         expect(result.isError).toBe(true);
-        expect(text).toContain('changed after this mutation was planned');
+        expect(text).toContain('target changed during the write');
         expect(yield* store.read(location, targetUri)).toBe(changed);
         expect(Exit.isFailure(yield* Effect.exit(store.read(location, sourceUri)))).toBe(true);
       }),
