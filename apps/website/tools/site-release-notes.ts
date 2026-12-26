@@ -31,7 +31,7 @@ interface WebsiteReleaseSource extends PublishedReleaseRef {
 
 const STABLE_RELEASE = /^v(\d+)\.(\d+)\.(\d+)$/;
 
-/** Release pages are permanent addresses: a new major version adds pages and never removes the older ones. */
+/** Releases from 5.0.0 on have a page. Their addresses are permanent: a new major version does not remove them. */
 const OLDEST_RELEASE_PAGE_MAJOR = 5;
 
 export function parseStableReleaseVersion(version: string): StableReleaseVersion | undefined {
