@@ -1,7 +1,7 @@
 import react from '@vitejs/plugin-react';
 import {defineConfig, type Plugin} from 'vite';
 import {loadWebsiteArticles} from './tools/site-articles.js';
-import {loadLatestMajorWebsiteReleases} from './tools/site-release-notes.js';
+import {loadWebsiteReleases} from './tools/site-release-notes.js';
 import {loadPreparedWebsiteMetadataFromEnvironment} from './tools/site-prepared-metadata.js';
 
 const repositoryRoot = process.cwd();
@@ -17,7 +17,7 @@ const preparedMetadata = loadPreparedWebsiteMetadataFromEnvironment(siteBase);
 let cachedWebsiteData:
   | Promise<{
       readonly articles: Awaited<ReturnType<typeof loadWebsiteArticles>>;
-      readonly releases: ReturnType<typeof loadLatestMajorWebsiteReleases>;
+      readonly releases: ReturnType<typeof loadWebsiteReleases>;
     }>
   | undefined;
 
@@ -26,7 +26,7 @@ function loadWebsiteBuildData() {
     if (prepared) return {articles: prepared.articles, releases: prepared.releases};
     return {
       articles: await loadWebsiteArticles(repositoryRoot),
-      releases: loadLatestMajorWebsiteReleases(repositoryRoot),
+      releases: loadWebsiteReleases(repositoryRoot),
     };
   });
   return cachedWebsiteData;

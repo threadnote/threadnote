@@ -9,10 +9,10 @@ import {
   renderWebsitePostsSitemap,
 } from '../tools/site-articles.js';
 import {
-  loadLatestMajorWebsiteReleases,
+  loadWebsiteReleases,
   parseStableReleaseVersion,
   releaseHeadlineFromSummary,
-  selectLatestMajorReleases,
+  selectWebsiteReleases,
   summarizeReleaseNote,
 } from '../tools/site-release-notes.js';
 import {
@@ -29,20 +29,21 @@ import * as Effect from 'effect';
 const root = process.cwd();
 
 describe('website release-content producers', () => {
-  it('shows published stable releases from the latest major only', () => {
-    const selected = selectLatestMajorReleases(
+  it('keeps the release pages of 5.x when a new major version is out', () => {
+    const selected = selectWebsiteReleases(
       EffectArray.map(
         [
-          ['v3.9.0', '2026-07-01T00:00:00Z'],
-          ['v4.0.0', '2026-08-01T00:00:00Z'],
-          ['v4.1.0', '2026-08-10T00:00:00Z'],
+          ['v4.7.8', '2026-07-01T00:00:00Z'],
+          ['v5.0.0', '2026-08-01T00:00:00Z'],
+          ['v5.10.0', '2026-08-10T00:00:00Z'],
+          ['v6.0.0', '2026-08-20T00:00:00Z'],
         ],
         ([version, publishedAt]) => ({...parseStableReleaseVersion(version)!, publishedAt}),
       ),
     );
 
     expect(parseStableReleaseVersion('v4.1.0-beta.3')).toBeUndefined();
-    expect(EffectArray.map(selected, release => release.version)).toEqual(['v4.1.0', 'v4.0.0']);
+    expect(EffectArray.map(selected, release => release.version)).toEqual(['v6.0.0', 'v5.10.0', 'v5.0.0']);
     expect(summarizeReleaseNote("## What's new\n\nA concise **summary**.\n\n### Safer upgrades\n\n- Details")).toEqual({
       highlights: ['Safer upgrades'],
       summary: 'A concise summary.',
@@ -65,9 +66,8 @@ describe('website release-content producers', () => {
       'Threadnote 5.4.0 makes development workflows up to 45× faster, adds a lighter default dev-cycle profile, moves semantic reads into native code, makes code-graph indexing and checkpoints much cheaper on large repositories, and stops background maintenance from using CPU all the time.';
     expect(releaseHeadlineFromSummary(longOpening).length).toBeGreaterThan(240);
 
-    const releases = loadLatestMajorWebsiteReleases(root);
+    const releases = loadWebsiteReleases(root);
     expect(releases.length).toBeGreaterThan(0);
-    expect(EffectArray.every(releases, release => release.major === releases[0].major)).toBe(true);
     expect(EffectArray.every(releases, release => !Effect.pipe(release.version, EffectString.includes('-')))).toBe(
       true,
     );
@@ -93,7 +93,7 @@ describe('website release-content producers', () => {
   });
 
   it('renders deterministic release social cards without dropping headline words', () => {
-    const release = loadLatestMajorWebsiteReleases(root)[0];
+    const release = loadWebsiteReleases(root)[0];
     const svg = renderWebsiteReleaseSocialImageSvg(release);
     const png = renderWebsiteReleaseSocialImagePng(root, release);
     const pngView = new DataView(png.buffer, png.byteOffset, png.byteLength);
@@ -143,7 +143,7 @@ The full article remains visible to crawlers before the client application start
 Make the bottleneck observable.
 `,
     );
-    const release = loadLatestMajorWebsiteReleases(root)[0];
+    const release = loadWebsiteReleases(root)[0];
     const releasePost = {
       ...release,
       publishedAt: '2027-01-01T00:00:00Z',

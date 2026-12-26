@@ -31,6 +31,9 @@ interface WebsiteReleaseSource extends PublishedReleaseRef {
 
 const STABLE_RELEASE = /^v(\d+)\.(\d+)\.(\d+)$/;
 
+/** Releases from 5.0.0 on have a page. Their addresses are permanent: a new major version does not remove them. */
+const OLDEST_RELEASE_PAGE_MAJOR = 5;
+
 export function parseStableReleaseVersion(version: string): StableReleaseVersion | undefined {
   const match = STABLE_RELEASE.exec(version);
   if (!match) return undefined;
@@ -45,12 +48,10 @@ function compareReleasesDescending(left: StableReleaseVersion, right: StableRele
   return right.major - left.major || right.minor - left.minor || right.patch - left.patch;
 }
 
-export function selectLatestMajorReleases(releases: readonly PublishedReleaseRef[]): readonly PublishedReleaseRef[] {
-  if (releases.length === 0) return [];
-  const latestMajor = Math.max(...EffectArray.map(releases, release => release.major));
+export function selectWebsiteReleases(releases: readonly PublishedReleaseRef[]): readonly PublishedReleaseRef[] {
   const byVersion = new Map<string, PublishedReleaseRef>();
   for (const release of releases) {
-    if (release.major === latestMajor) byVersion.set(release.version, release);
+    if (release.major >= OLDEST_RELEASE_PAGE_MAJOR) byVersion.set(release.version, release);
   }
   return [...byVersion.values()].sort(compareReleasesDescending);
 }
@@ -194,7 +195,7 @@ function runGit(repositoryRoot: string, arguments_: readonly string[]): string {
   return result.stdout.toString();
 }
 
-export function loadLatestMajorWebsiteReleases(
+export function loadWebsiteReleases(
   repositoryRoot: string,
   publishedReleaseManifest = process.env.THREADNOTE_SITE_PUBLISHED_RELEASES,
 ): readonly WebsiteRelease[] {
@@ -234,7 +235,7 @@ export function loadLatestMajorWebsiteReleases(
       ? tagged
       : selectPublishedReleaseRefs(tagged, parsePublishedWebsiteReleases(publishedReleaseManifest));
 
-  const selected = selectLatestMajorReleases(refs);
+  const selected = selectWebsiteReleases(refs);
   if (selected.length === 0)
     throw ScriptError.make({message: 'The website needs at least one published stable release.'});
   const sourcesByVersion = new Map(EffectArray.map(refs, release => [release.version, release]));

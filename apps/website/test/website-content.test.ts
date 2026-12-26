@@ -12,7 +12,7 @@ import {
   renderWhatsNewIndexHtml,
   renderWebsitePostHtml,
 } from '../tools/site-articles.js';
-import {selectLatestMajorReleases} from '../tools/site-release-notes.js';
+import {selectWebsiteReleases} from '../tools/site-release-notes.js';
 import catalog from '@threadnote/integrations/catalog.json' with {type: 'json'};
 import {plainCatalogText} from '../src/content/agentCatalogText.js';
 import {docsSections} from '../src/content/docs.js';
@@ -44,7 +44,7 @@ import * as Effect from 'effect';
 
 const root = process.cwd();
 describe('Threadnote website content', () => {
-  it('keeps latest-major release selection ordered, unique, and non-mutating', () => {
+  it('keeps every release from 5.0.0 on, ordered, unique, and non-mutating', () => {
     fc.assert(
       fc.property(
         fc.array(fc.tuple(fc.nat({max: 8}), fc.nat({max: 20}), fc.nat({max: 40})), {
@@ -60,17 +60,22 @@ describe('Threadnote website content', () => {
             version: `v${major}.${minor}.${patch}`,
           }));
           const before = structuredClone(releases);
-          const selected = selectLatestMajorReleases(releases);
-          const latestMajor = Math.max(...EffectArray.map(releases, release => release.major));
+          const selected = selectWebsiteReleases(releases);
+          const expected = EffectArray.filter(releases, release => release.major >= 5);
 
           expect(releases).toEqual(before);
-          expect(EffectArray.every(selected, release => release.major === latestMajor)).toBe(true);
+          expect(new Set(EffectArray.map(selected, release => release.version))).toEqual(
+            new Set(EffectArray.map(expected, release => release.version)),
+          );
           expect(new Set(EffectArray.map(selected, release => release.version)).size).toBe(selected.length);
           for (let index = 1; index < selected.length; index += 1) {
             const previous = selected[index - 1];
             const current = selected[index];
             expect(
-              previous.minor > current.minor || (previous.minor === current.minor && previous.patch > current.patch),
+              previous.major > current.major ||
+                (previous.major === current.major &&
+                  (previous.minor > current.minor ||
+                    (previous.minor === current.minor && previous.patch > current.patch))),
             ).toBe(true);
           }
         },

@@ -7,7 +7,7 @@ import {tmpdir} from './helpers/node-os.js';
 import {join} from './helpers/node-path.js';
 import fc from 'fast-check';
 import {describe, expect, it} from 'vitest';
-import {loadLatestMajorWebsiteReleases, selectPublishedReleaseRefs} from '../tools/site-release-notes.js';
+import {loadWebsiteReleases, selectPublishedReleaseRefs} from '../tools/site-release-notes.js';
 import {
   loadPreparedWebsiteMetadata,
   parsePreparedWebsiteMetadata,
@@ -207,10 +207,10 @@ describe('website and standalone release boundary', () => {
 
     try {
       await mkdir(join(repository, '.github', 'release-notes'), {recursive: true});
-      await writeFile(join(repository, 'package.json'), '{"version":"4.0.0"}\n');
+      await writeFile(join(repository, 'package.json'), '{"version":"5.0.0"}\n');
       await writeFile(
-        join(repository, '.github', 'release-notes', 'v4.0.0.md'),
-        "## What's new\n\nThreadnote 4.0 is ready.\n\n### Standalone runtime\n",
+        join(repository, '.github', 'release-notes', 'v5.0.0.md'),
+        "## What's new\n\nThreadnote 5.0 is ready.\n\n### Standalone runtime\n",
       );
       git('init');
       git('add', '.');
@@ -222,7 +222,7 @@ describe('website and standalone release boundary', () => {
         'user.email=threadnote@example.invalid',
         'commit',
         '-m',
-        '4.0 release',
+        '5.0 release',
       );
       gitAt(
         '2026-08-10T10:05:00Z',
@@ -232,15 +232,15 @@ describe('website and standalone release boundary', () => {
         'user.email=threadnote@example.invalid',
         'tag',
         '-a',
-        'v4.0.0',
+        'v5.0.0',
         '-m',
-        'v4.0.0',
+        'v5.0.0',
       );
 
-      await writeFile(join(repository, 'package.json'), '{"version":"4.1.1"}\n');
+      await writeFile(join(repository, 'package.json'), '{"version":"5.1.1"}\n');
       await writeFile(
-        join(repository, '.github', 'release-notes', 'v4.1.1.md'),
-        "## What's new\n\nThreadnote 4.1.1 is ready.\n\n### Faster refreshes\n",
+        join(repository, '.github', 'release-notes', 'v5.1.1.md'),
+        "## What's new\n\nThreadnote 5.1.1 is ready.\n\n### Faster refreshes\n",
       );
       git('add', '.');
       gitAt(
@@ -251,11 +251,11 @@ describe('website and standalone release boundary', () => {
         'user.email=threadnote@example.invalid',
         'commit',
         '-m',
-        'prepare 4.1.1',
+        'prepare 5.1.1',
       );
 
-      const prepared = loadLatestMajorWebsiteReleases(repository);
-      expect(EffectArray.map(prepared, release => release.version)).toEqual(['v4.0.0']);
+      const prepared = loadWebsiteReleases(repository);
+      expect(EffectArray.map(prepared, release => release.version)).toEqual(['v5.0.0']);
 
       gitAt(
         '2026-08-12T12:00:00Z',
@@ -265,28 +265,28 @@ describe('website and standalone release boundary', () => {
         'user.email=threadnote@example.invalid',
         'tag',
         '-a',
-        'v4.1.1',
+        'v5.1.1',
         '-m',
-        'v4.1.1',
+        'v5.1.1',
       );
-      const tagged = loadLatestMajorWebsiteReleases(repository);
-      expect(EffectArray.map(tagged, release => release.version)).toEqual(['v4.1.1', 'v4.0.0']);
+      const tagged = loadWebsiteReleases(repository);
+      expect(EffectArray.map(tagged, release => release.version)).toEqual(['v5.1.1', 'v5.0.0']);
       expect(new Date(tagged[0].publishedAt).toISOString()).toBe('2026-08-12T12:00:00.000Z');
 
-      const earlierPublished = {tagName: 'v4.0.0', publishedAt: '2026-08-10T12:00:00Z'};
-      const unpublished = loadLatestMajorWebsiteReleases(repository, JSON.stringify([earlierPublished]));
-      expect(EffectArray.map(unpublished, release => release.version)).toEqual(['v4.0.0']);
-      const released = loadLatestMajorWebsiteReleases(
+      const earlierPublished = {tagName: 'v5.0.0', publishedAt: '2026-08-10T12:00:00Z'};
+      const unpublished = loadWebsiteReleases(repository, JSON.stringify([earlierPublished]));
+      expect(EffectArray.map(unpublished, release => release.version)).toEqual(['v5.0.0']);
+      const released = loadWebsiteReleases(
         repository,
-        JSON.stringify([earlierPublished, {tagName: 'v4.1.1', publishedAt: '2026-08-13T09:00:00Z'}]),
+        JSON.stringify([earlierPublished, {tagName: 'v5.1.1', publishedAt: '2026-08-13T09:00:00Z'}]),
       );
-      expect(EffectArray.map(released, release => release.version)).toEqual(['v4.1.1', 'v4.0.0']);
+      expect(EffectArray.map(released, release => release.version)).toEqual(['v5.1.1', 'v5.0.0']);
       expect(released[0]).toMatchObject({
-        releaseUrl: 'https://github.com/threadnote/threadnote/releases/tag/v4.1.1',
-        summary: 'Threadnote 4.1.1 is ready.',
+        releaseUrl: 'https://github.com/threadnote/threadnote/releases/tag/v5.1.1',
+        summary: 'Threadnote 5.1.1 is ready.',
         publishedAt: '2026-08-13T09:00:00Z',
       });
-      expect(() => loadLatestMajorWebsiteReleases(repository, '[]')).toThrow('must contain releases');
+      expect(() => loadWebsiteReleases(repository, '[]')).toThrow('must contain releases');
     } finally {
       await rm(repository, {force: true, recursive: true});
     }
@@ -336,7 +336,7 @@ describe('website and standalone release boundary', () => {
     try {
       process.env.THREADNOTE_SITE_PUBLIC_BUILD = '1';
       delete process.env.THREADNOTE_SITE_PUBLISHED_RELEASES;
-      expect(() => loadLatestMajorWebsiteReleases(root)).toThrow(
+      expect(() => loadWebsiteReleases(root)).toThrow(
         'Public website builds require published GitHub release metadata',
       );
     } finally {

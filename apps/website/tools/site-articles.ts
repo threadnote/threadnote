@@ -5,7 +5,7 @@ import {renderToStaticMarkup} from 'react-dom/server';
 import {PostMarkdown} from '../src/components/PostMarkdown.js';
 import {parse as parseYaml} from 'yaml';
 import {ScriptError} from './effect/errors.js';
-import {loadLatestMajorWebsiteReleases, type WebsiteRelease} from './site-release-notes.js';
+import {loadWebsiteReleases, type WebsiteRelease} from './site-release-notes.js';
 import {renderWebsiteReleaseSocialImagePng} from './site-release-social-image.js';
 import {
   filterWebsiteUpdatesByKind,
@@ -623,7 +623,7 @@ export const generateWebsitePostPages = Effect.fn('siteArticles.generatePostPage
   const releases =
     prepared?.releases ??
     (yield* Effect.try({
-      try: () => loadLatestMajorWebsiteReleases(repositoryRoot),
+      try: () => loadWebsiteReleases(repositoryRoot),
       catch: error =>
         Schema.is(ScriptError)(error)
           ? error
