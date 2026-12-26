@@ -15,7 +15,7 @@ The site uses independent HTML entry points so every public route has a real doc
 - `/` — product landing page
 - `/docs/` — searchable documentation; every article has its own `/docs/<article>/` page
 - `/agents/` — supported coding agents, with a setup page for each one under `/docs/agent-<id>/`
-- `/whats-new/` — stable releases from the latest major version
+- `/whats-new/` — articles and stable releases from 5.0.0 on; a new major version never removes older release pages
 - `/pro-tips/` — short tips with examples
 - `/faq/` — product questions
 

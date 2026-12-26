@@ -1,7 +1,7 @@
 import {Array as EffectArray} from 'effect';
 import {ScriptError} from './effect/errors.js';
 import {loadWebsiteArticles} from './site-articles.js';
-import {loadLatestMajorWebsiteReleases, type WebsiteRelease} from './site-release-notes.js';
+import {loadWebsiteReleases, type WebsiteRelease} from './site-release-notes.js';
 import {isJsonObject} from '@threadnote/platform/json';
 import type {WebsiteArticle} from '../src/content/websiteArticles.js';
 import * as EffectRecord from 'effect/Record';
@@ -172,7 +172,7 @@ export async function prepareWebsiteMetadata(input: {
   assertSiteBase(input.siteBase);
   const [articles, releases] = await Promise.all([
     loadWebsiteArticles(input.repositoryRoot),
-    Promise.resolve(loadLatestMajorWebsiteReleases(input.repositoryRoot)),
+    Promise.resolve(loadWebsiteReleases(input.repositoryRoot)),
   ]);
   return {
     schemaVersion: preparedWebsiteMetadataSchemaVersion,
